@@ -246,10 +246,13 @@ enum DumpMode {
                 print("ingested \(added) rows in \(String(format: "%.1f", Date().timeIntervalSince(t0)))s → \(dbPath)")
                 let d = await store.dashboard(Filter(since: nil, sources: Set(Source.allCases), hourly: false))
                 for s in d.bySource {
-                    print("\(s.source.label): req=\(s.totals.requests) in=\(s.totals.input) out=\(s.totals.output) cr=\(s.totals.cacheRead) cw=\(s.totals.cacheWrite) cost=$\(String(format: "%.2f", s.totals.cost)) sessions=\(s.totals.sessions)")
+                    print("\(s.source.label): req=\(s.totals.requests) in=\(s.totals.input) out=\(s.totals.output) cr=\(s.totals.cacheRead) cw=\(s.totals.cacheWrite) cost=$\(String(format: "%.2f", s.totals.cost)) sessions=\(s.totals.sessions) turns=\(s.totals.turns) zeroCache=\(s.totals.zeroCacheTurns) advisorIn=\(s.totals.advisorInput)")
                 }
                 for m in d.models {
                     print("  \(m.model) [\(m.sources)] req=\(m.totals.requests) in=\(m.totals.input) out=\(m.totals.output) cr=\(m.totals.cacheRead) cw=\(m.totals.cacheWrite) cost=$\(String(format: "%.2f", m.totals.cost))")
+                }
+                for s in d.sessions.prefix(5) {
+                    print("  session \(s.projectName): turns=\(s.turns) req=\(s.requests) in=\(s.input) out=\(s.output) cache=\(s.cache) advisorIn=\(s.advisorInput)")
                 }
                 print("sessions=\(d.sessions.count) projects=\(d.projects.count) tools=\(d.tools.prefix(5).map { "\($0.name):\($0.count)" })")
                 let limits = await ClaudeLimitsClient.fetch()

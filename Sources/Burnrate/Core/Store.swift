@@ -6,6 +6,13 @@ struct Totals: Sendable {
     var input = 0, output = 0, cacheRead = 0, cacheWrite = 0, reasoning = 0
     var cost = 0.0
     var requests = 0, sessions = 0, errors = 0
+    /// Successful model responses that answer the conversation: main-agent and sub-agent
+    /// responses, without advisor sub-calls (those run inside a turn) or archive rows.
+    var turns = 0
+    /// Turns that read nothing from the prompt cache (a cold or invalidated cache).
+    var zeroCacheTurns = 0
+    /// Input tokens sent by advisor sub-calls, which forward the transcript uncached.
+    var advisorInput = 0
     var all: Int { input + output + cacheRead + cacheWrite }
     var cacheHitRate: Double {
         let denom = Double(input + cacheRead + cacheWrite)
@@ -64,8 +71,12 @@ struct SessionSummary: Identifiable, Sendable {
     let start: Date
     let end: Date
     let requests: Int
+    let turns: Int
     let tokens: Int
+    let input: Int
     let output: Int
+    let cache: Int
+    let advisorInput: Int
     let cost: Double
     let models: [String]
     var projectName: String { project.isEmpty ? "—" : URL(fileURLWithPath: project).lastPathComponent }
@@ -451,13 +462,19 @@ actor Store {
     coalesce(sum(input),0), coalesce(sum(output),0), coalesce(sum(cache_read),0),
     coalesce(sum(cache_write_5m+cache_write_1h),0), coalesce(sum(reasoning),0), coalesce(sum(cost),0),
     coalesce(sum(CASE WHEN is_error=0 AND kind!='archive' THEN 1 ELSE 0 END),0),
-    count(DISTINCT CASE WHEN kind!='archive' THEN session_id END), coalesce(sum(is_error),0)
+    count(DISTINCT CASE WHEN kind!='archive' THEN session_id END), coalesce(sum(is_error),0),
+    coalesce(sum(\(turnExpr)),0), coalesce(sum(CASE WHEN \(turnExpr) AND cache_read=0 THEN 1 ELSE 0 END),0),
+    coalesce(sum(CASE WHEN kind='advisor' THEN input ELSE 0 END),0)
     """
+    /// Number of columns `totalsCols` produces.
+    private static let totalsColCount: Int32 = 12
+    private static let turnExpr = "(is_error=0 AND kind NOT IN ('archive','advisor'))"
 
     private func readTotals(_ s: Statement, from i: Int32) -> Totals {
         Totals(input: s.int(i), output: s.int(i + 1), cacheRead: s.int(i + 2), cacheWrite: s.int(i + 3),
                reasoning: s.int(i + 4), cost: s.double(i + 5), requests: s.int(i + 6),
-               sessions: s.int(i + 7), errors: s.int(i + 8))
+               sessions: s.int(i + 7), errors: s.int(i + 8), turns: s.int(i + 9),
+               zeroCacheTurns: s.int(i + 10), advisorInput: s.int(i + 11))
     }
 
     /// `live` drops archive rows, which have no real time of day, project or session.
@@ -510,7 +527,7 @@ actor Store {
             FROM usage \(w) GROUP BY model ORDER BY sum(\(total)) DESC
             """, p) { s in
             ModelTotal(model: s.string(0), sources: s.string(1), providers: s.string(2),
-                       totals: readTotals(s, from: 3), lastUsed: Date(timeIntervalSince1970: s.double(12)))
+                       totals: readTotals(s, from: 3), lastUsed: Date(timeIntervalSince1970: s.double(3 + Self.totalsColCount)))
         }) ?? []
 
         let (wl, pl) = whereClause(f, live: true)
@@ -532,14 +549,17 @@ actor Store {
                    coalesce(s.cwd, (SELECT project FROM usage f WHERE f.session_id = u.session_id ORDER BY f.ts LIMIT 1)),
                    min(u.ts), max(u.ts),
                    sum(CASE WHEN u.is_error=0 THEN 1 ELSE 0 END), sum(\(total)), sum(u.output), sum(u.cost),
-                   group_concat(DISTINCT u.model)
+                   group_concat(DISTINCT u.model),
+                   sum(CASE WHEN u.is_error=0 AND u.kind!='advisor' THEN 1 ELSE 0 END), sum(u.input),
+                   sum(u.cache_read+u.cache_write_5m+u.cache_write_1h), sum(CASE WHEN u.kind='advisor' THEN u.input ELSE 0 END)
             FROM usage u LEFT JOIN sessions s ON s.id = u.session_id \(wu)
             GROUP BY u.session_id ORDER BY max(u.ts) DESC LIMIT 1000
             """, pu) { s in
             SessionSummary(id: s.string(0), source: Source(rawValue: s.string(1)) ?? .claude, title: s.optString(2),
                            project: s.string(3), start: Date(timeIntervalSince1970: s.double(4)),
-                           end: Date(timeIntervalSince1970: s.double(5)), requests: s.int(6), tokens: s.int(7),
-                           output: s.int(8), cost: s.double(9),
+                           end: Date(timeIntervalSince1970: s.double(5)), requests: s.int(6), turns: s.int(11),
+                           tokens: s.int(7), input: s.int(12), output: s.int(8), cache: s.int(13),
+                           advisorInput: s.int(14), cost: s.double(9),
                            models: s.string(10).split(separator: ",").map(String.init))
         }) ?? []
 
@@ -601,7 +621,7 @@ actor Store {
             SELECT model, \(Self.totalsCols), max(ts) FROM usage WHERE session_id=? GROUP BY model ORDER BY sum(\(Self.totalExpr)) DESC
             """, [id]) { s in
             ModelTotal(model: s.string(0), sources: "", providers: "", totals: readTotals(s, from: 1),
-                       lastUsed: Date(timeIntervalSince1970: s.double(10)))
+                       lastUsed: Date(timeIntervalSince1970: s.double(1 + Self.totalsColCount)))
         }) ?? []
         d.tools = (try? db.query("SELECT tool, count(*) FROM tool_calls WHERE session_id=? GROUP BY tool ORDER BY 2 DESC", [id]) {
             NamedCount(name: $0.string(0), count: $0.int(1))

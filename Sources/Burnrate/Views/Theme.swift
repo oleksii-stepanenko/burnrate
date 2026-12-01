@@ -118,9 +118,15 @@ struct Card<Content: View>: View {
 struct LegendDot: View {
     let color: Color
     let label: String
+    /// A model id: shows its family badge instead of a plain swatch.
+    var model: String?
     var body: some View {
         HStack(spacing: 5) {
-            RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 9, height: 9)
+            if let model {
+                ModelIcon(model: model, size: 13)
+            } else {
+                RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 9, height: 9)
+            }
             Text(label).font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }
     }

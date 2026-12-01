@@ -123,19 +123,10 @@ struct ProviderCard: View {
         status.fetchedAt.map { Date().timeIntervalSince($0) < 2 * status.kind.interval + 60 } ?? false
     }
 
-    private var symbol: String {
-        switch status.kind {
-        case .claude: "sparkle"
-        case .copilot: "chevron.left.forwardslash.chevron.right"
-        case .openRouter: "arrow.triangle.branch"
-        case .budget: "target"
-        }
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Label(status.title, systemImage: symbol).font(.headline)
+                Label { Text(status.title) } icon: { ProviderIcon(status: status) }.font(.headline)
                 if let plan = status.plan {
                     Text(plan).font(.caption.weight(.semibold))
                         .padding(.horizontal, 7).padding(.vertical, 2)
@@ -253,14 +244,14 @@ struct UsageChart: View {
     private var domain: [String] {
         if let focusModel { return [ModelNames.display(focusModel)] }
         let present = Set(points.map { name($0.model) })
-        var names = app.allTime.modelRank.prefix(Palette.series.count).map(ModelNames.display).filter(present.contains)
+        var names = app.allTime.modelRank.prefix(AppState.chartSeriesCap).map(ModelNames.display).filter(present.contains)
         if present.contains("Other") { names.append("Other") }
         return names
     }
 
     private var colors: [Color] {
         if let focusModel {
-            return [app.namedModels.contains(focusModel) ? app.color(for: focusModel) : Palette.series[0]]
+            return [app.color(for: focusModel)]
         }
         return domain.map { name in
             if name == "Other" { return Palette.other }
@@ -327,9 +318,19 @@ struct UsageChart: View {
                 }
                 .frame(height: height)
 
-                FlowLegend(items: zip(names, palette).map { ($0, $1) })
+                FlowLegend(items: zip(names, palette).map { ($0, $1) }, models: legendModels(names))
             }
         }
+    }
+
+    /// Display name → model id, so the legend can show family icons.
+    private func legendModels(_ names: [String]) -> [String: String] {
+        if let focusModel { return [ModelNames.display(focusModel): focusModel] }
+        var out: [String: String] = [:]
+        for m in app.allTime.modelRank.prefix(AppState.chartSeriesCap) where out[ModelNames.display(m)] == nil {
+            out[ModelNames.display(m)] = m
+        }
+        return out
     }
 
     @ViewBuilder
@@ -355,9 +356,11 @@ struct UsageChart: View {
 
 struct FlowLegend: View {
     let items: [(String, Color)]
+    /// Label → model id, for labels that are models.
+    var models: [String: String] = [:]
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), alignment: .leading)], alignment: .leading, spacing: 6) {
-            ForEach(items, id: \.0) { LegendDot(color: $0.1, label: $0.0) }
+            ForEach(items, id: \.0) { LegendDot(color: $0.1, label: $0.0, model: models[$0.0]) }
         }
     }
 }
@@ -376,6 +379,7 @@ struct ModelShareDonut: View {
         let name: String
         let value: Double
         let color: Color
+        var model: String?
     }
 
     private var slices: [Slice] {
@@ -389,7 +393,7 @@ struct ModelShareDonut: View {
             case .cost: m.totals.cost
             }
             if app.namedModels.contains(m.model) {
-                named.append(Slice(name: ModelNames.display(m.model), value: v, color: app.color(for: m.model)))
+                named.append(Slice(name: ModelNames.display(m.model), value: v, color: app.color(for: m.model), model: m.model))
             } else {
                 other += v
             }
@@ -435,7 +439,7 @@ struct ModelShareDonut: View {
             VStack(alignment: .leading, spacing: 7) {
                 ForEach(data) { s in
                     HStack {
-                        LegendDot(color: s.color, label: s.name)
+                        LegendDot(color: s.color, label: s.name, model: s.model)
                         Spacer(minLength: 10)
                         Text(total > 0 ? String(format: "%.1f%%", s.value / total * 100) : "—")
                             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -537,6 +541,8 @@ struct RankedBars: View {
         var detail: String?
         var color: Color = Palette.series[0]
         var help: String?
+        /// A model id: shows its family badge before the label.
+        var model: String?
     }
 
     let items: [Item]
@@ -552,6 +558,7 @@ struct RankedBars: View {
             ForEach(items) { item in
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
+                        if let model = item.model { ModelIcon(model: model) }
                         Text(item.label).font(.callout).lineLimit(1).truncationMode(.middle)
                         if let d = item.detail { Text(d).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
                         Spacer()

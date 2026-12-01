@@ -32,12 +32,13 @@ enum Demo {
     }
 
     private static let plans: [Plan] = [
-        Plan(source: .claude, provider: "anthropic", models: ["claude-opus-5-5", "claude-opus-5-5", "claude-sonnet-5"], weight: 0.62),
+        Plan(source: .claude, provider: "anthropic", models: ["claude-opus-5-5", "claude-opus-5-5", "claude-sonnet-5"], weight: 0.59),
         Plan(source: .claude, provider: "anthropic", models: ["claude-opus-5", "claude-haiku-4-5"], weight: 0.12),
         Plan(source: .omp, provider: "openrouter", models: ["z-ai/glm-5.3", "deepseek/deepseek-v4-pro"], weight: 0.12),
         Plan(source: .omp, provider: "github-copilot", models: ["gpt-5.5", "claude-sonnet-5"], weight: 0.08),
         Plan(source: .pi, provider: "openrouter", models: ["moonshotai/kimi-latest", "tencent/hy3-preview:free"], weight: 0.03),
         Plan(source: .zed, provider: "company-llm", models: ["qwen3-coder-next", "glm-5.3"], weight: 0.03),
+        Plan(source: .zed, provider: "github-copilot", models: ["gemini-3.1-pro-preview", "gpt-5.3-codex"], weight: 0.03),
     ]
 
     private static let projects = [

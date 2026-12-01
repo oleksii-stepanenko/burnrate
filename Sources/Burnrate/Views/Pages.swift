@@ -153,10 +153,10 @@ struct ModelsPage: View {
             Table(rows, selection: $selection, sortOrder: $sort) {
                 TableColumn("Model", value: \.name) { r in
                     HStack(spacing: 6) {
-                        Circle().fill(app.color(for: r.m.model)).frame(width: 8, height: 8)
+                        ModelIcon(model: r.m.model)
                         Text(r.name).fontWeight(.medium)
                     }
-                    .help(r.m.model)
+                    .help("\(r.m.model) · \(app.style(for: r.m.model).family.title)")
                 }
                 .width(min: 130, ideal: 170)
                 TableColumn("Via") { r in
@@ -218,13 +218,16 @@ struct SessionsPage: View {
             }
             .width(min: 130, ideal: 170)
             TableColumn("Project") { Text($0.projectName).helpIfPresent($0.project) }.width(min: 70, ideal: 100)
-            TableColumn("") { s in Image(systemName: s.source.symbol).help(s.source.label) }.width(16)
+            TableColumn("") { s in SourceIcon(source: s.source).help(s.source.label) }.width(16)
             TableColumn("Models") { s in
                 HStack(spacing: 4) {
                     ForEach(s.models.prefix(2), id: \.self) { m in
-                        Text(ModelNames.display(m)).font(.caption).lineLimit(1)
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(Capsule().fill(app.color(for: m).opacity(0.18)))
+                        HStack(spacing: 3) {
+                            ModelIcon(model: m, size: 12)
+                            Text(ModelNames.display(m)).font(.caption).lineLimit(1)
+                        }
+                        .padding(.leading, 2).padding(.trailing, 6).padding(.vertical, 1)
+                        .background(Capsule().fill(app.color(for: m).opacity(0.16)))
                     }
                     if s.models.count > 2 { Text("+\(s.models.count - 2)").font(.caption).foregroundStyle(.secondary) }
                 }
@@ -280,7 +283,8 @@ struct SessionInspector: View {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Label(session.source.label, systemImage: session.source.symbol).font(.caption).foregroundStyle(.secondary)
+                        Label { Text(session.source.label) } icon: { SourceIcon(source: session.source, size: 11) }
+                            .font(.caption).foregroundStyle(.secondary)
                         if session.isActive {
                             Text("Active").font(.caption2.weight(.semibold)).foregroundStyle(Palette.good)
                         }
@@ -311,8 +315,9 @@ struct SessionInspector: View {
                     RankedBars(items: detail.models.map {
                         .init(id: $0.model, label: ModelNames.display($0.model), value: Double($0.totals.all),
                               valueText: "\(Fmt.tokens($0.totals.all)) · \(Fmt.cost($0.totals.cost))",
-                              color: app.namedModels.contains($0.model) ? app.color(for: $0.model) : Palette.other,
-                              help: "in \(Fmt.tokens($0.totals.input)) · out \(Fmt.tokens($0.totals.output)) · cache read \(Fmt.tokens($0.totals.cacheRead)) · cache write \(Fmt.tokens($0.totals.cacheWrite))")
+                              color: app.color(for: $0.model),
+                              help: "in \(Fmt.tokens($0.totals.input)) · out \(Fmt.tokens($0.totals.output)) · cache read \(Fmt.tokens($0.totals.cacheRead)) · cache write \(Fmt.tokens($0.totals.cacheWrite))",
+                              model: $0.model)
                     })
                 }
                 if !detail.tools.isEmpty {

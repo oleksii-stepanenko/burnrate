@@ -214,6 +214,7 @@ struct MenuBarPanel: View {
             ForEach(app.providerList) { p in
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 5) {
+                        ProviderIcon(status: p, size: 11)
                         Text(p.title).font(.caption.weight(.semibold))
                         if let plan = p.plan { Text(plan).font(.caption).foregroundStyle(.secondary) }
                         Spacer()

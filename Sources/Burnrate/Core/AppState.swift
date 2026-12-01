@@ -230,6 +230,7 @@ final class AppState: ObservableObject {
             let all = await store.dashboard(Filter(since: nil, sources: Set(Source.allCases), hourly: false))
             self.data = d
             self.allTime = all
+            self.modelStyles = ModelStyle.assign(rank: all.modelRank)
             self.budgetSettings = await store.budgetSettings()
             self.budgetCards = await store.budgetStatuses()
             self.knownProviders = await store.knownProviders()
@@ -239,13 +240,18 @@ final class AppState: ObservableObject {
 
     // MARK: Colors (stable per model, independent of the current filter)
 
-    func color(for model: String) -> Color {
-        guard let idx = allTime.modelRank.firstIndex(of: model), idx < Palette.series.count else { return Palette.other }
-        return Palette.series[idx]
-    }
+    /// Family hue + shade per model, from the all-time rank (see ModelStyle).
+    @Published private(set) var modelStyles: [String: ModelStyle] = [:]
+
+    func style(for model: String) -> ModelStyle { modelStyles[model] ?? ModelStyle.fallback(model) }
+
+    func color(for model: String) -> Color { style(for: model).color }
+
+    /// How many models get their own series in stacked charts; the rest fold into "Other".
+    static let chartSeriesCap = 10
 
     /// Models that get their own series in charts; everything else folds into "Other".
-    var namedModels: Set<String> { Set(allTime.modelRank.prefix(Palette.series.count)) }
+    var namedModels: Set<String> { Set(allTime.modelRank.prefix(Self.chartSeriesCap)) }
 
     func seriesName(_ model: String) -> String {
         namedModels.contains(model) ? ModelNames.display(model) : "Other"
@@ -279,6 +285,8 @@ enum DumpMode {
                 let store = try Store(path: dbPath)
                 let t0 = Date()
                 let added = await store.ingest()
+                let missing = ModelStyle.missingSymbols()
+                print("model icons: \(missing.isEmpty ? "all symbols exist" : "MISSING \(missing)")")
                 let repriced = await store.refreshPriceCatalog()
                 print("price list: \(repriced ? "updated" : "unchanged")")
                 for (p, m, src) in await store.priceSources() { print("  price \(p)/\(m): \(src.note)") }
@@ -288,7 +296,7 @@ enum DumpMode {
                     print("\(s.source.label): req=\(s.totals.requests) in=\(s.totals.input) out=\(s.totals.output) cr=\(s.totals.cacheRead) cw=\(s.totals.cacheWrite) cost=$\(String(format: "%.2f", s.totals.cost)) sessions=\(s.totals.sessions) turns=\(s.totals.turns) zeroCache=\(s.totals.zeroCacheTurns) advisorIn=\(s.totals.advisorInput)")
                 }
                 for m in d.models {
-                    print("  \(m.model) [\(m.sources)] req=\(m.totals.requests) in=\(m.totals.input) out=\(m.totals.output) cr=\(m.totals.cacheRead) cw=\(m.totals.cacheWrite) cost=$\(String(format: "%.2f", m.totals.cost))")
+                    print("  \(m.model) <\(ModelFamily.of(m.model).title)> [\(m.sources)] req=\(m.totals.requests) in=\(m.totals.input) out=\(m.totals.output) cr=\(m.totals.cacheRead) cw=\(m.totals.cacheWrite) cost=$\(String(format: "%.2f", m.totals.cost))")
                 }
                 for s in d.sessions.prefix(5) {
                     print("  session \(s.projectName): turns=\(s.turns) req=\(s.requests) in=\(s.input) out=\(s.output) cache=\(s.cache) advisorIn=\(s.advisorInput)")

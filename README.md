@@ -89,6 +89,9 @@ and add `--zap` to also delete the usage history.
 - **Cost estimates.** pi and omp report their own cost. Claude Code and Zed usage is priced
   at API list rates (Anthropic's, and OpenRouter's public price list for everything else), a
   yardstick for what your subscription or company endpoint is worth.
+- **Every model at a glance.** Each model family has its own color and logo: Claude Opus,
+  Sonnet, Haiku and Fable in their own hues, GPT, Gemini, Qwen, DeepSeek, Kimi and more. Versions
+  of one family are shades of its color, so charts group naturally.
 - **History that outlives your logs.** Claude Code deletes transcripts after 30 days. Burnrate
   keeps everything it has read, and backfills older days from Claude Code's stats cache.
 - **Quietly always on.** It starts at login in the menu bar, restarts itself if it crashes,
@@ -304,3 +307,9 @@ backoff.
 Burnrate only shows agents whose session folders exist. The Help page lists every source
 with a ✓ or — next to it.
 </details>
+
+## Credits
+
+Service and model logos come from [Simple Icons](https://simpleicons.org) (CC0). They are
+trademarks of their owners and are shown only to identify each service. Burnrate isn't
+affiliated with or endorsed by any of them.

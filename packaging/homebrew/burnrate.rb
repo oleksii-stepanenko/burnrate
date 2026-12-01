@@ -4,7 +4,7 @@ cask "burnrate" do
 
   url "https://github.com/oleksii-stepanenko/burnrate/releases/download/v#{version}/Burnrate.dmg"
   name "Burnrate"
-  desc "Menu-bar dashboard for Claude Code, pi and omp token usage and plan limits"
+  desc "Menu-bar dashboard for Claude Code, pi, omp and Zed token usage and plan limits"
   homepage "https://github.com/oleksii-stepanenko/burnrate"
 
   livecheck do

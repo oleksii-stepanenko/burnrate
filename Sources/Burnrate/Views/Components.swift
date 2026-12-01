@@ -128,13 +128,14 @@ struct ProviderCard: View {
         case .claude: "sparkle"
         case .copilot: "chevron.left.forwardslash.chevron.right"
         case .openRouter: "arrow.triangle.branch"
+        case .budget: "target"
         }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Label(status.kind.title, systemImage: symbol).font(.headline)
+                Label(status.title, systemImage: symbol).font(.headline)
                 if let plan = status.plan {
                     Text(plan).font(.caption.weight(.semibold))
                         .padding(.horizontal, 7).padding(.vertical, 2)
@@ -188,7 +189,7 @@ struct ProviderGrid: View {
 
     var body: some View {
         let list = app.providerList
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 240), spacing: 16, alignment: .top), count: max(1, list.count)),
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 240), spacing: 16, alignment: .top), count: min(3, max(1, list.count))),
                   spacing: 16) {
             ForEach(list) { ProviderCard(status: $0) }
         }

@@ -68,20 +68,21 @@ enum ZedParser {
         }
     }
 
-    /// `2026-12-01T09:15:33.110893+00:00` (microseconds, which ISO8601DateFormatter rejects).
-    static func date(_ s: String) -> Date? {
-        guard s.count >= 19 else { return nil }
-        let f = ISO8601DateFormatter()
-        guard let base = f.date(from: String(s.prefix(19)) + "Z") else { return nil }
-        var frac = 0.0
-        if s.count > 20, s[s.index(s.startIndex, offsetBy: 19)] == "." {
-            let digits = s.dropFirst(20).prefix { $0.isNumber }
-            frac = Double("0." + digits) ?? 0
-        }
-        return base.addingTimeInterval(frac)
-    }
+    static func date(_ s: String) -> Date? { parseISODate(s) }
 
     private static func int(_ v: Any?) -> Int { (v as? NSNumber)?.intValue ?? 0 }
+}
+
+/// UTC timestamps such as `2026-12-01T09:15:33.110893+00:00` or `…Z` (Zed, LiteLLM). Fractions
+/// longer than milliseconds are handled here because ISO8601DateFormatter rejects them.
+func parseISODate(_ s: String) -> Date? {
+    guard s.count >= 19, let base = ISO8601DateFormatter().date(from: String(s.prefix(19)) + "Z") else { return nil }
+    var frac = 0.0
+    if s.count > 20, s[s.index(s.startIndex, offsetBy: 19)] == "." {
+        let digits = s.dropFirst(20).prefix { $0.isNumber }
+        frac = Double("0." + digits) ?? 0
+    }
+    return base.addingTimeInterval(frac)
 }
 
 enum Zstd {

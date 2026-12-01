@@ -107,8 +107,10 @@ enum Pricing {
         let input: Double
         let output: Double
         let cacheRead: Double
-        var write5m: Double { input * 1.25 }
-        var write1h: Double { input * 2 }
+        /// A flat cache-write price (user prices); otherwise Anthropic's multiples of the input price.
+        var cacheWrite: Double?
+        var write5m: Double { cacheWrite ?? input * 1.25 }
+        var write1h: Double { cacheWrite ?? input * 2 }
     }
 
     /// First match wins, so more specific prefixes come first.

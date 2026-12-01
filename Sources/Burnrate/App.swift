@@ -214,7 +214,7 @@ struct MenuBarPanel: View {
             ForEach(app.providerList) { p in
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 5) {
-                        Text(p.kind.title).font(.caption.weight(.semibold))
+                        Text(p.title).font(.caption.weight(.semibold))
                         if let plan = p.plan { Text(plan).font(.caption).foregroundStyle(.secondary) }
                         Spacer()
                         if let err = p.error {

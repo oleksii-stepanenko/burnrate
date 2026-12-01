@@ -363,6 +363,8 @@ struct LimitsPage: View {
             VStack(alignment: .leading, spacing: 16) {
                 ProviderGrid()
 
+                BudgetsCard()
+
                 Card(title: "Quota usage over time", subtitle: "Recorded by this app while it runs (last 14 days) · hover for values") {
                     if app.data.limitHistory.isEmpty {
                         Text("History builds up while Burnrate is running.").foregroundStyle(.secondary)
@@ -499,6 +501,7 @@ struct HelpPage: View {
                     VStack(alignment: .leading, spacing: 8) {
                         tip("clock.arrow.circlepath", "Claude Code deletes transcripts after 30 days by default. Token usage is safe as long as Burnrate opens at least once before a file is deleted, because each launch reads everything still on disk. Quota history (the limit percentages) is only recorded while the app is running, so launching it at login gives a continuous record. Setting \"cleanupPeriodDays\" in ~/.claude/settings.json keeps the transcripts themselves longer.")
                         tip("dollarsign.circle", "Claude Code costs are what the same tokens would cost on the pay-as-you-go API. They show the value you get from the subscription, not a bill. Prices live in Pricing.table (Models.swift).")
+                        tip("target", "Custom providers (a company endpoint, LM Studio, Ollama…) have no quota API Burnrate can read. Add your own budget on the Limits page: cost, tokens or requests, per day, week or month, with your own price per million tokens. It's measured from the agents' logs on this Mac.")
                         tip("cursorarrow.rays", "Hover charts for details, click a project to see its sessions, click an agent to filter, and select a session or model for more.")
                         tip("menubar.rectangle", "The menu bar shows the Claude 5-hour session percentage. Click it for all quotas and today's totals.")
                     }

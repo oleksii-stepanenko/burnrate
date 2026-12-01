@@ -37,7 +37,7 @@ enum Demo {
         Plan(source: .omp, provider: "openrouter", models: ["z-ai/glm-5.3", "deepseek/deepseek-v4-pro"], weight: 0.12),
         Plan(source: .omp, provider: "github-copilot", models: ["gpt-5.5", "claude-sonnet-5"], weight: 0.08),
         Plan(source: .pi, provider: "openrouter", models: ["moonshotai/kimi-latest", "tencent/hy3-preview:free"], weight: 0.03),
-        Plan(source: .zed, provider: "github-copilot", models: ["claude-opus-5-5", "gpt-5.5"], weight: 0.03),
+        Plan(source: .zed, provider: "company-llm", models: ["qwen3-coder-next", "glm-5.3"], weight: 0.03),
     ]
 
     private static let projects = [
@@ -138,6 +138,16 @@ enum Demo {
             t = t.addingTimeInterval(20 * 60)
         }
         return out
+    }
+
+    /// A custom provider with a monthly cost budget, a weekly request cap and its own prices.
+    static func budgets() -> BudgetSettings {
+        BudgetSettings(
+            budgets: [
+                Budget(provider: "company-llm", metric: .cost, period: .month, limit: 10, startDay: 10),
+                Budget(provider: "company-llm", metric: .requests, period: .month, limit: 400, startDay: 10),
+            ],
+            prices: ["company-llm": ProviderPrice(input: 0.4, output: 1.6, cacheRead: 0.04)])
     }
 
     static func providers(now: Date = Date()) -> [ProviderKind: ProviderStatus] {

@@ -149,6 +149,8 @@ actor Store {
     }()
 
     private let db: SQLiteDB
+    /// The user's budgets and per-provider prices (saved in `meta`).
+    private var settings: BudgetSettings
     private let claude = ClaudeParser()
     private let pi = PiParser()
     private let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -184,7 +186,9 @@ actor Store {
         try? db.exec("ALTER TABLE limit_snapshots ADD COLUMN used REAL")
         try? db.exec("ALTER TABLE limit_snapshots ADD COLUMN total REAL")
         try? db.exec("ALTER TABLE usage ADD COLUMN calls INTEGER DEFAULT 1")
-        try Store.repriceEstimates(db)
+        settings = (try? db.query("SELECT value FROM meta WHERE key='budget_settings'") { $0.string(0) })?.first
+            .flatMap { try? JSONDecoder().decode(BudgetSettings.self, from: Data($0.utf8)) } ?? BudgetSettings()
+        try Store.repriceEstimates(db, prices: settings.prices)
     }
 
     // MARK: Ingest
@@ -448,8 +452,10 @@ actor Store {
         for r in out.usage {
             let date = Date(timeIntervalSince1970: r.ts)
             let comps = cal.dateComponents([.hour, .weekday], from: date)
-            let estimated = r.reportedCost == nil
-            let cost = r.reportedCost ?? estimate(r)
+            // cost_estimated: 0 = reported by the tool, 1 = estimated, 2 = a user price replacing a
+            // reported $0 (pi and omp log 0 for local servers), reverted to 0 if the price is removed.
+            let estimated = r.reportedCost == nil ? 1 : (r.reportedCost == 0 && settings.prices[r.provider] != nil ? 2 : 0)
+            let cost = estimated > 0 ? estimate(r) : r.reportedCost!
             up.bind([r.key, r.source.rawValue, r.sessionId, r.project, r.model, r.provider, r.ts,
                      comps.hour ?? 0, (comps.weekday ?? 1) - 1, r.input, r.output, r.cacheRead,
                      r.cacheWrite5m, r.cacheWrite1h, r.reasoning, cost, estimated, r.fast, r.kind, r.isError, r.calls])
@@ -471,31 +477,93 @@ actor Store {
     }
 
     private func estimate(_ r: UsageRow) -> Double {
-        guard let rate = Pricing.rate(for: r.model) else { return 0 }
+        guard let rate = settings.prices[r.provider]?.rate ?? Pricing.rate(for: r.model) else { return 0 }
         let base = Double(r.input) * rate.input + Double(r.output) * rate.output
             + Double(r.cacheRead) * rate.cacheRead + Double(r.cacheWrite5m) * rate.write5m
             + Double(r.cacheWrite1h) * rate.write1h
         return base / 1_000_000 * (r.fast ? Pricing.fastMultiplier : 1)
     }
 
-    /// Re-applies the price table to every estimated row, so price edits apply retroactively.
-    private static func repriceEstimates(_ db: SQLiteDB) throws {
-        let models = try db.query("SELECT DISTINCT model FROM usage WHERE cost_estimated=1") { $0.string(0) }
+    /// Re-applies prices to every estimated row, so price edits apply retroactively. User prices
+    /// for a provider win over the built-in table and also replace reported costs of 0.
+    private static func repriceEstimates(_ db: SQLiteDB, prices: [String: ProviderPrice]) throws {
+        let pairs = try db.query("""
+            SELECT DISTINCT provider, model FROM usage
+            WHERE cost_estimated IN (1,2) OR (cost=0 AND cost_estimated=0 AND kind!='archive')
+            """) { ($0.string(0), $0.string(1)) }
+        let formula = """
+            cost=(input*?+output*?+cache_read*?+cache_write_5m*?+cache_write_1h*?)/1e6 * (CASE WHEN fast=1 THEN ? ELSE 1 END)
+            """
         try db.transaction {
-            for m in models {
-                guard let r = Pricing.rate(for: m) else {
-                    try db.run("UPDATE usage SET cost=0 WHERE cost_estimated=1 AND model=?", [m]); continue
+            for (p, m) in pairs {
+                if let r = prices[p]?.rate {
+                    let args: [Any?] = [r.input, r.output, r.cacheRead, r.write5m, r.write1h, Pricing.fastMultiplier, p, m]
+                    try db.run("UPDATE usage SET \(formula) WHERE provider=? AND model=? AND cost_estimated IN (1,2)", args)
+                    try db.run("UPDATE usage SET \(formula), cost_estimated=2 WHERE provider=? AND model=? AND cost=0 AND cost_estimated=0", args)
+                    continue
                 }
-                try db.run("""
-                UPDATE usage SET cost=(input*?+output*?+cache_read*?+cache_write_5m*?+cache_write_1h*?)/1e6
-                    * (CASE WHEN fast=1 THEN ? ELSE 1 END)
-                WHERE cost_estimated=1 AND model=?
-                """, [r.input, r.output, r.cacheRead, r.write5m, r.write1h, Pricing.fastMultiplier, m])
+                // No user price: rows it had priced over a reported $0 go back to $0.
+                try db.run("UPDATE usage SET cost=0, cost_estimated=0 WHERE cost_estimated=2 AND provider=? AND model=?", [p, m])
+                if let r = Pricing.rate(for: m) {
+                    try db.run("UPDATE usage SET \(formula) WHERE provider=? AND model=? AND cost_estimated=1",
+                               [r.input, r.output, r.cacheRead, r.write5m, r.write1h, Pricing.fastMultiplier, p, m])
+                } else {
+                    try db.run("UPDATE usage SET cost=0 WHERE cost_estimated=1 AND provider=? AND model=?", [p, m])
+                }
             }
         }
     }
 
+    // MARK: Budgets
+
+    func budgetSettings() -> BudgetSettings { settings }
+
+    func saveBudgetSettings(_ new: BudgetSettings) {
+        let repricing = new.prices != settings.prices
+        settings = new
+        if let data = try? JSONEncoder().encode(new) { setMeta("budget_settings", String(decoding: data, as: UTF8.self)) }
+        if repricing { try? Store.repriceEstimates(db, prices: new.prices) }
+    }
+
+    /// Providers seen in the usage history, most recently used first.
+    func knownProviders() -> [String] {
+        (try? db.query("SELECT provider FROM usage WHERE kind!='archive' GROUP BY provider ORDER BY max(ts) DESC") { $0.string(0) }) ?? []
+    }
+
+    /// One quota card per provider that has budgets, measured from local usage.
+    func budgetStatuses(now: Date = Date()) -> [ProviderStatus] {
+        var byProvider: [String: ProviderStatus] = [:]
+        var order: [String] = []
+        for b in settings.budgets {
+            let start = b.window(at: now).start.timeIntervalSince1970
+            let expr: String = switch b.metric {
+            case .cost: "sum(cost)"
+            case .tokens: "sum(input+output+cache_read+cache_write_5m+cache_write_1h)"
+            case .inOut: "sum(input+output)"
+            case .requests: "sum(CASE WHEN is_error=0 THEN calls ELSE 0 END)"
+            }
+            let used = (try? db.query("SELECT coalesce(\(expr),0) FROM usage WHERE provider=? AND ts>=? AND kind!='archive'",
+                                      [b.provider, start]) { $0.double(0) })?.first ?? 0
+            if byProvider[b.provider] == nil {
+                order.append(b.provider)
+                var s = ProviderStatus(kind: .budget, plan: "Your budget", fetchedAt: now, via: "local usage")
+                s.name = b.provider
+                if let p = settings.prices[b.provider] {
+                    s.facts.append(Fact(label: "Price", value: p.summary))
+                }
+                byProvider[b.provider] = s
+            }
+            byProvider[b.provider]!.windows.append(b.limitWindow(used: used, now: now))
+            if b.metric == .cost, settings.prices[b.provider] == nil,
+               !byProvider[b.provider]!.facts.contains(where: { $0.label == "Price" }) {
+                byProvider[b.provider]!.facts.append(Fact(label: "Price", value: "Not set: unknown models cost $0", warning: true))
+            }
+        }
+        return order.compactMap { byProvider[$0] }
+    }
+
     func seedDemo() {
+        saveBudgetSettings(Demo.budgets())
         let data = Demo.generate()
         try? db.transaction {
             try write(data)

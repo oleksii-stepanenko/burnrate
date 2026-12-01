@@ -83,6 +83,9 @@ and add `--zap` to also delete the usage history.
 - **Sessions you can inspect.** Every session, with its title, project, models, duration,
   tokens and cost. Select one for a per-model breakdown and the tools it called.
 - **When and where you work.** A weekday × hour heatmap, plus top projects and top tools.
+- **Your own budgets.** For custom providers (a company endpoint, LM Studio, Ollama) or any
+  other, set a daily, weekly or monthly limit on cost, tokens or requests, plus your own price
+  per million tokens. It shows up as a quota card, measured from local usage only.
 - **Cost estimates.** pi and omp report their own cost. Claude Code and Zed usage is priced
   at API list rates, a yardstick for what your subscription is worth.
 - **History that outlives your logs.** Claude Code deletes transcripts after 30 days. Burnrate
@@ -179,6 +182,19 @@ pi and omp costs are what those tools report. Claude Code and Zed don't log cost
 separately and fast mode at 2×. It shows what your subscription is worth; it isn't a bill.
 Prices live in [`Pricing.table`](Sources/Burnrate/Core/Models.swift) and are re-applied to all
 history on every launch.
+
+### Budgets and custom prices
+
+Custom providers have no quota API to read, so you set the limit yourself on the Limits page.
+A budget belongs to one provider (as the agents name it, e.g. `OpenRama` for a Zed
+`openai_compatible` entry). It measures cost, all tokens, input + output tokens or requests,
+per day, per week (from a weekday you choose) or per month (from a day you choose). Burnrate
+reads no keys and contacts nothing for this. It sums the usage already in its database.
+
+A provider price (USD per million input, output, cache-read and cache-write tokens; cache
+prices default to the input price) replaces the built-in price table for that provider, and
+also costs a tool logged as $0. It applies to all history, so cost budgets and every cost
+chart use it.
 
 ### Zed
 

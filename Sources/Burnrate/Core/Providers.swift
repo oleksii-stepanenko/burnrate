@@ -13,12 +13,15 @@ enum Refresh {
 
 enum ProviderKind: String, CaseIterable, Sendable {
     case claude, copilot, openRouter
+    /// A budget the user set; computed from local usage, never fetched.
+    case budget
 
     var title: String {
         switch self {
         case .claude: "Claude"
         case .copilot: "GitHub Copilot"
         case .openRouter: "OpenRouter"
+        case .budget: "Budget"
         }
     }
 
@@ -27,6 +30,7 @@ enum ProviderKind: String, CaseIterable, Sendable {
         case .claude: Refresh.claude
         case .copilot: Refresh.copilot
         case .openRouter: Refresh.openRouter
+        case .budget: Refresh.files
         }
     }
 }
@@ -41,7 +45,10 @@ struct Fact: Identifiable, Sendable {
 /// Plan, quota windows and account facts for one provider, as shown in the quota cards.
 struct ProviderStatus: Identifiable, Sendable {
     let kind: ProviderKind
-    var id: String { kind.rawValue }
+    var id: String { name.map { "\(kind.rawValue)|\($0)" } ?? kind.rawValue }
+    /// Shown instead of the kind's title, e.g. the provider a budget belongs to.
+    var name: String?
+    var title: String { name ?? kind.title }
     var plan: String?
     var account: String?
     var windows: [LimitWindow] = []

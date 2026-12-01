@@ -34,6 +34,10 @@ final class AppState: ObservableObject {
     /// Raw Claude result; `providers` holds the display form for every provider.
     @Published private(set) var limits = ClaudeLimits()
     @Published private(set) var providers: [ProviderKind: ProviderStatus] = [:]
+    /// The user's budgets and prices, and the quota cards they produce.
+    @Published private(set) var budgetSettings = BudgetSettings()
+    @Published private(set) var budgetCards: [ProviderStatus] = []
+    @Published private(set) var knownProviders: [String] = []
     @Published private(set) var installed: [Source] = []
     @Published private(set) var isScanning = false
     @Published private(set) var lastScan: Date?
@@ -62,7 +66,16 @@ final class AppState: ObservableObject {
 
     /// Providers in display order, skipping ones with nothing to show.
     var providerList: [ProviderStatus] {
-        ProviderKind.allCases.compactMap { providers[$0] }.filter { !$0.isEmpty || $0.kind == .claude }
+        ProviderKind.allCases.compactMap { providers[$0] }.filter { !$0.isEmpty || $0.kind == .claude } + budgetCards
+    }
+
+    func saveBudgets(_ s: BudgetSettings) {
+        guard let store else { return }
+        budgetSettings = s
+        Task {
+            await store.saveBudgetSettings(s)
+            reload()
+        }
     }
 
     var claudeSession: LimitWindow? { providers[.claude]?.windows.first { $0.id == "five_hour" } }
@@ -97,7 +110,7 @@ final class AppState: ObservableObject {
     /// Fetches every provider whose next refresh is due.
     private func tick() {
         let now = Date()
-        for kind in ProviderKind.allCases where now >= nextFetch[kind] ?? .distantPast {
+        for kind in ProviderKind.allCases where kind != .budget && now >= nextFetch[kind] ?? .distantPast {
             Task { await fetch(kind) }
         }
     }
@@ -108,7 +121,12 @@ final class AppState: ObservableObject {
         let added = await store.ingest()
         isScanning = false
         lastScan = Date()
-        if added > 0 || force || data.modelRank.isEmpty { reload() }
+        if added > 0 || force || data.modelRank.isEmpty {
+            reload()
+        } else if !budgetSettings.budgets.isEmpty {
+            // Keep budget cards current across period boundaries even when nothing new was logged.
+            budgetCards = await store.budgetStatuses()
+        }
     }
 
     func refreshAll() {
@@ -117,7 +135,7 @@ final class AppState: ObservableObject {
             if Demo.isOn { return }
             let now = Date()
             for kind in ProviderKind.allCases
-            where now.timeIntervalSince(lastAttempt[kind] ?? .distantPast) >= Refresh.manualMinimum {
+            where kind != .budget && now.timeIntervalSince(lastAttempt[kind] ?? .distantPast) >= Refresh.manualMinimum {
                 Task { await fetch(kind) }
             }
         }
@@ -156,6 +174,8 @@ final class AppState: ObservableObject {
             result = r
         case .openRouter:
             result = await OpenRouterClient.fetch()
+        case .budget:
+            return
         }
 
         if result.error == nil || providers[kind] == nil {
@@ -198,6 +218,9 @@ final class AppState: ObservableObject {
             let all = await store.dashboard(Filter(since: nil, sources: Set(Source.allCases), hourly: false))
             self.data = d
             self.allTime = all
+            self.budgetSettings = await store.budgetSettings()
+            self.budgetCards = await store.budgetStatuses()
+            self.knownProviders = await store.knownProviders()
         }
     }
 
@@ -255,11 +278,15 @@ enum DumpMode {
                     print("  session \(s.projectName): turns=\(s.turns) req=\(s.requests) in=\(s.input) out=\(s.output) cache=\(s.cache) advisorIn=\(s.advisorInput)")
                 }
                 print("sessions=\(d.sessions.count) projects=\(d.projects.count) tools=\(d.tools.prefix(5).map { "\($0.name):\($0.count)" })")
+                for b in await store.budgetStatuses() {
+                    print("Budget \(b.title): \(b.facts.map { "\($0.label)=\($0.value)" }.joined(separator: " "))")
+                    for w in b.windows { print("  \(w.label): \(String(format: "%.1f", w.percent))% \(w.detail ?? "") resets \(w.resetsAt?.description ?? "-")") }
+                }
                 let limits = await ClaudeLimitsClient.fetch()
                 print("limits plan=\(limits.plan ?? "?") error=\(limits.error ?? "none")")
                 for w in limits.windows { print("  \(w.label): \(w.percent)% resets \(w.resetsAt?.description ?? "-")") }
                 for p in [await CopilotClient.fetch(), await OpenRouterClient.fetch()] {
-                    print("\(p.kind.title) plan=\(p.plan ?? "?") via=\(p.via ?? "-") error=\(p.error ?? "none")")
+                    print("\(p.title) plan=\(p.plan ?? "?") via=\(p.via ?? "-") error=\(p.error ?? "none")")
                     for w in p.windows { print("  \(w.label): \(String(format: "%.1f", w.percent))% \(w.detail ?? "")") }
                     for f in p.facts { print("  \(f.label): \(f.value)") }
                 }

@@ -180,9 +180,19 @@ struct ProviderGrid: View {
 
     var body: some View {
         let list = app.providerList
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 240), spacing: 16, alignment: .top), count: min(3, max(1, list.count))),
-                  spacing: 16) {
-            ForEach(list) { ProviderCard(status: $0) }
+        let columns = min(3, max(1, list.count))
+        let rows = stride(from: 0, to: list.count, by: columns).map { Array(list[$0..<min($0 + columns, list.count)]) }
+        // A plain Grid measures every card, so a row is as tall as its tallest card. (A LazyVGrid
+        // estimated row heights and let tall cards spill over the tiles below.)
+        Grid(horizontalSpacing: 16, verticalSpacing: 16) {
+            ForEach(rows, id: \.first!.id) { row in
+                GridRow(alignment: .top) {
+                    ForEach(row) { ProviderCard(status: $0).frame(minWidth: 240) }
+                    ForEach(row.count..<columns, id: \.self) { _ in
+                        Color.clear.frame(minWidth: 240, maxWidth: .infinity).gridCellUnsizedAxes(.vertical)
+                    }
+                }
+            }
         }
     }
 }
@@ -212,7 +222,8 @@ struct UsageChart: View {
     let hourly: Bool
     /// When set, only this model is charted, as a single unfolded series.
     var focusModel: String?
-    var height: CGFloat = 260
+    /// nil = fill the height it is given (at least 160).
+    var height: CGFloat? = 260
     @State private var selected: Date?
 
     private struct Series: Identifiable {
@@ -281,7 +292,7 @@ struct UsageChart: View {
             if data.isEmpty {
                 ContentUnavailableView("No usage in this range", systemImage: "chart.bar",
                                        description: Text("Pick a wider time range or another agent."))
-                    .frame(height: height)
+                    .frame(minHeight: height ?? 160, maxHeight: height ?? .infinity)
             } else {
                 Chart {
                     ForEach(data) { s in
@@ -316,7 +327,7 @@ struct UsageChart: View {
                         AxisValueLabel(format: hourly ? .dateTime.hour() : .dateTime.month(.abbreviated).day())
                     }
                 }
-                .frame(height: height)
+                .frame(minHeight: height ?? 160, maxHeight: height ?? .infinity)
 
                 FlowLegend(items: zip(names, palette).map { ($0, $1) }, models: legendModels(names))
             }

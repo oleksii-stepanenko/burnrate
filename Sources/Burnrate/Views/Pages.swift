@@ -136,16 +136,19 @@ struct ModelsPage: View {
     var body: some View {
         let rows = app.data.models.map(ModelRowItem.init).sorted(using: sort)
         VSplitView {
-            ScrollView {
+            VStack {
                 Card(title: selection.map { "\(ModelNames.display($0)) · tokens per \(app.range == .today ? "hour" : "day")" } ?? "Output tokens per model",
                      subtitle: selection == nil ? "Select a model in the table to see its own history" : "Input + output") {
                     if selection != nil {
                         Button { selection = nil } label: { Label("All models", systemImage: "chevron.left") }
                             .controlSize(.small)
                     }
+                    // Fills the pane, so dragging the divider resizes the chart instead of leaving a gap.
                     UsageChart(points: app.data.buckets, metric: selection == nil ? .output : .inOut,
-                               hourly: app.range == .today, focusModel: selection, height: 220)
+                               hourly: app.range == .today, focusModel: selection, height: nil)
+                        .frame(maxHeight: .infinity)
                 }
+                .frame(maxHeight: .infinity, alignment: .top)
                 .padding(20)
             }
             .frame(minHeight: 320, idealHeight: 380)

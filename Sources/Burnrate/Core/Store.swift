@@ -151,6 +151,8 @@ actor Store {
     private let db: SQLiteDB
     /// The user's budgets and per-provider prices (saved in `meta`).
     private var settings: BudgetSettings
+    /// OpenRouter's public list prices (saved in `meta`), for models the built-in table lacks.
+    private var catalog: PriceCatalog
     private let claude = ClaudeParser()
     private let pi = PiParser()
     private let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -188,7 +190,9 @@ actor Store {
         try? db.exec("ALTER TABLE usage ADD COLUMN calls INTEGER DEFAULT 1")
         settings = (try? db.query("SELECT value FROM meta WHERE key='budget_settings'") { $0.string(0) })?.first
             .flatMap { try? JSONDecoder().decode(BudgetSettings.self, from: Data($0.utf8)) } ?? BudgetSettings()
-        try Store.repriceEstimates(db, prices: settings.prices)
+        catalog = (try? db.query("SELECT value FROM meta WHERE key='price_catalog'") { $0.string(0) })?.first
+            .flatMap { try? JSONDecoder().decode(PriceCatalog.self, from: Data($0.utf8)) } ?? PriceCatalog()
+        try Store.repriceEstimates(db, prices: settings.prices, catalog: catalog)
     }
 
     // MARK: Ingest
@@ -477,16 +481,30 @@ actor Store {
     }
 
     private func estimate(_ r: UsageRow) -> Double {
-        guard let rate = settings.prices[r.provider]?.rate ?? Pricing.rate(for: r.model) else { return 0 }
+        guard let rate = Store.price(provider: r.provider, model: r.model, prices: settings.prices, catalog: catalog).rate
+        else { return 0 }
         let base = Double(r.input) * rate.input + Double(r.output) * rate.output
             + Double(r.cacheRead) * rate.cacheRead + Double(r.cacheWrite5m) * rate.write5m
             + Double(r.cacheWrite1h) * rate.write1h
         return base / 1_000_000 * (r.fast ? Pricing.fastMultiplier : 1)
     }
 
+    /// The one place prices are chosen, for new rows and for repricing alike: the user's price
+    /// for the provider, then free for local runtimes, then the built-in Anthropic table, then
+    /// OpenRouter's public list.
+    static func price(provider: String, model: String, prices: [String: ProviderPrice],
+                      catalog: PriceCatalog) -> (rate: Pricing.Rate?, source: PriceSource) {
+        if let p = prices[provider] { return (p.rate, .user) }
+        if LocalProviders.contains(provider) { return (nil, .local) }
+        if let r = Pricing.rate(for: model) { return (r, .builtIn) }
+        if let m = catalog.match(model) { return (m.entry.rate, .openRouter(id: m.entry.id, exact: m.exact)) }
+        return (nil, .none)
+    }
+
     /// Re-applies prices to every estimated row, so price edits apply retroactively. User prices
-    /// for a provider win over the built-in table and also replace reported costs of 0.
-    private static func repriceEstimates(_ db: SQLiteDB, prices: [String: ProviderPrice]) throws {
+    /// for a provider also replace reported costs of 0 (marked 2, so removing the price undoes it).
+    /// Costs the tools reported themselves are never touched otherwise.
+    private static func repriceEstimates(_ db: SQLiteDB, prices: [String: ProviderPrice], catalog: PriceCatalog) throws {
         let pairs = try db.query("""
             SELECT DISTINCT provider, model FROM usage
             WHERE cost_estimated IN (1,2) OR (cost=0 AND cost_estimated=0 AND kind!='archive')
@@ -496,7 +514,8 @@ actor Store {
             """
         try db.transaction {
             for (p, m) in pairs {
-                if let r = prices[p]?.rate {
+                let (rate, source) = price(provider: p, model: m, prices: prices, catalog: catalog)
+                if source == .user, let r = rate {
                     let args: [Any?] = [r.input, r.output, r.cacheRead, r.write5m, r.write1h, Pricing.fastMultiplier, p, m]
                     try db.run("UPDATE usage SET \(formula) WHERE provider=? AND model=? AND cost_estimated IN (1,2)", args)
                     try db.run("UPDATE usage SET \(formula), cost_estimated=2 WHERE provider=? AND model=? AND cost=0 AND cost_estimated=0", args)
@@ -504,7 +523,7 @@ actor Store {
                 }
                 // No user price: rows it had priced over a reported $0 go back to $0.
                 try db.run("UPDATE usage SET cost=0, cost_estimated=0 WHERE cost_estimated=2 AND provider=? AND model=?", [p, m])
-                if let r = Pricing.rate(for: m) {
+                if let r = rate {
                     try db.run("UPDATE usage SET \(formula) WHERE provider=? AND model=? AND cost_estimated=1",
                                [r.input, r.output, r.cacheRead, r.write5m, r.write1h, Pricing.fastMultiplier, p, m])
                 } else {
@@ -512,6 +531,37 @@ actor Store {
                 }
             }
         }
+    }
+
+    // MARK: Price list
+
+    /// Downloads OpenRouter's public price list when the saved one is older than a day, and
+    /// reprices estimated rows if it changed. Returns true when prices changed.
+    func refreshPriceCatalog(force: Bool = false) async -> Bool {
+        if demo { return false }
+        if !force, let at = catalog.fetchedAt, Date().timeIntervalSince(at) < PriceCatalog.maxAge { return false }
+        guard let fresh = await PriceCatalog.download() else { return false }
+        let changed = fresh.entries != catalog.entries
+        catalog = fresh
+        if let data = try? JSONEncoder().encode(fresh) { setMeta("price_catalog", String(decoding: data, as: UTF8.self)) }
+        if changed { try? Store.repriceEstimates(db, prices: settings.prices, catalog: fresh) }
+        return changed
+    }
+
+    /// How each model of a provider is priced, for the models it has used.
+    func priceSources(provider: String? = nil) -> [(provider: String, model: String, source: PriceSource)] {
+        let rows = (try? db.query("""
+            SELECT provider, model FROM usage WHERE kind!='archive' AND cost_estimated IN (1,2)
+            \(provider == nil ? "" : "AND provider=?") GROUP BY provider, model ORDER BY sum(input+output) DESC
+            """, provider.map { [$0] } ?? []) { ($0.string(0), $0.string(1)) }) ?? []
+        return rows.map { ($0.0, $0.1, Store.price(provider: $0.0, model: $0.1, prices: settings.prices, catalog: catalog).source) }
+    }
+
+    /// Model → how its estimated cost was priced (models whose cost the tools report are absent).
+    func modelPriceNotes() -> [String: PriceSource] {
+        var out: [String: PriceSource] = [:]
+        for (_, m, src) in priceSources() where out[m] == nil || src == .none { out[m] = src }
+        return out
     }
 
     // MARK: Budgets
@@ -522,7 +572,7 @@ actor Store {
         let repricing = new.prices != settings.prices
         settings = new
         if let data = try? JSONEncoder().encode(new) { setMeta("budget_settings", String(decoding: data, as: UTF8.self)) }
-        if repricing { try? Store.repriceEstimates(db, prices: new.prices) }
+        if repricing { try? Store.repriceEstimates(db, prices: new.prices, catalog: catalog) }
     }
 
     /// Providers seen in the usage history, most recently used first.
@@ -556,10 +606,25 @@ actor Store {
             byProvider[b.provider]!.windows.append(b.limitWindow(used: used, now: now))
             if b.metric == .cost, settings.prices[b.provider] == nil,
                !byProvider[b.provider]!.facts.contains(where: { $0.label == "Price" }) {
-                byProvider[b.provider]!.facts.append(Fact(label: "Price", value: "Not set: unknown models cost $0", warning: true))
+                byProvider[b.provider]!.facts.append(priceFact(for: b.provider))
             }
         }
         return order.compactMap { byProvider[$0] }
+    }
+
+    /// Explains where a provider's cost comes from when the user hasn't set a price.
+    private func priceFact(for provider: String) -> Fact {
+        let sources = priceSources(provider: provider)
+        let unpriced = sources.filter { $0.source == .none }.map { ModelNames.display($0.model) }
+        if !unpriced.isEmpty {
+            return Fact(label: "Price", value: "No public price for \(unpriced.joined(separator: ", ")): counts as $0", warning: true)
+        }
+        if sources.contains(where: { if case .openRouter = $0.source { true } else { false } }) {
+            let approx = sources.contains { $0.source.isApproximate }
+            return Fact(label: "Price", value: (approx ? "≈ " : "") + "OpenRouter list prices")
+        }
+        if !sources.isEmpty, sources.allSatisfy({ $0.source == .local }) { return Fact(label: "Price", value: "Local models: free") }
+        return Fact(label: "Price", value: "Tool-reported costs")
     }
 
     func seedDemo() {

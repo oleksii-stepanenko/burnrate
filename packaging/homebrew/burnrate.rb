@@ -46,7 +46,8 @@ cask "burnrate" do
     folder and Zed's agent threads (read-only), and reuses their stored logins read-only (Claude Code's Keychain
     token; omp/pi's GitHub Copilot and OpenRouter credentials) to show plan
     limits. Nothing leaves your Mac except those limit requests to Anthropic,
-    GitHub and OpenRouter. Its history lives in
+    GitHub and OpenRouter, and a daily download of OpenRouter's public price
+    list (no key sent). Its history lives in
     ~/Library/Application Support/Burnrate (removed by `brew uninstall --zap`).
   EOS
 end

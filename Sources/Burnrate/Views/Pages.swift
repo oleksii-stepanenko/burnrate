@@ -169,7 +169,13 @@ struct ModelsPage: View {
                 TableColumn("Cache read", value: \.cacheRead) { Text(Fmt.tokens($0.cacheRead)).monospacedDigit() }.width(76)
                 TableColumn("Cache write", value: \.cacheWrite) { Text(Fmt.tokens($0.cacheWrite)).monospacedDigit() }.width(76)
                 TableColumn("Total", value: \.total) { Text(Fmt.tokens($0.total)).monospacedDigit().fontWeight(.medium) }.width(66)
-                TableColumn("Est. cost", value: \.cost) { Text(Fmt.cost($0.cost)).monospacedDigit() }.width(66)
+                TableColumn("Est. cost", value: \.cost) { r in
+                    let note = app.priceNotes[r.m.model]
+                    Text((note?.isApproximate == true ? "≈" : "") + Fmt.cost(r.cost)).monospacedDigit()
+                        .foregroundStyle(note == PriceSource.none ? .secondary : .primary)
+                        .help(note.map { "Estimated: \($0.note)" } ?? "Cost reported by the agent")
+                }
+                .width(70)
                 TableColumn("Last used", value: \.lastUsed) { Text($0.lastUsed, format: .relative(presentation: .named)).foregroundStyle(.secondary) }
                     .width(min: 80, ideal: 100)
             }

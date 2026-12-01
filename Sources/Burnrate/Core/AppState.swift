@@ -38,6 +38,8 @@ final class AppState: ObservableObject {
     @Published private(set) var budgetSettings = BudgetSettings()
     @Published private(set) var budgetCards: [ProviderStatus] = []
     @Published private(set) var knownProviders: [String] = []
+    /// How each model's estimated cost is priced (OpenRouter, built-in, local, none).
+    @Published private(set) var priceNotes: [String: PriceSource] = [:]
     @Published private(set) var installed: [Source] = []
     @Published private(set) var isScanning = false
     @Published private(set) var lastScan: Date?
@@ -99,6 +101,7 @@ final class AppState: ObservableObject {
         }
         await scan()
         tick()
+        refreshPrices()
         timer = Timer.scheduledTimer(withTimeInterval: Refresh.files, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 await self?.scan()
@@ -107,8 +110,17 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Downloads OpenRouter's public price list when it is more than a day old.
+    private func refreshPrices() {
+        guard let store, Date().timeIntervalSince(lastPriceAttempt) >= 3600 else { return }
+        lastPriceAttempt = Date()
+        Task { if await store.refreshPriceCatalog() { reload() } }
+    }
+    private var lastPriceAttempt = Date.distantPast
+
     /// Fetches every provider whose next refresh is due.
     private func tick() {
+        refreshPrices()
         let now = Date()
         for kind in ProviderKind.allCases where kind != .budget && now >= nextFetch[kind] ?? .distantPast {
             Task { await fetch(kind) }
@@ -221,6 +233,7 @@ final class AppState: ObservableObject {
             self.budgetSettings = await store.budgetSettings()
             self.budgetCards = await store.budgetStatuses()
             self.knownProviders = await store.knownProviders()
+            self.priceNotes = await store.modelPriceNotes()
         }
     }
 
@@ -266,6 +279,9 @@ enum DumpMode {
                 let store = try Store(path: dbPath)
                 let t0 = Date()
                 let added = await store.ingest()
+                let repriced = await store.refreshPriceCatalog()
+                print("price list: \(repriced ? "updated" : "unchanged")")
+                for (p, m, src) in await store.priceSources() { print("  price \(p)/\(m): \(src.note)") }
                 print("ingested \(added) rows in \(String(format: "%.1f", Date().timeIntervalSince(t0)))s → \(dbPath)")
                 let d = await store.dashboard(Filter(since: nil, sources: Set(Source.allCases), hourly: false))
                 for s in d.bySource {

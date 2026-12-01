@@ -37,7 +37,7 @@ struct BudgetsCard: View {
                 Divider().padding(.vertical, 4)
 
                 Text("Prices per 1M tokens").font(.subheadline.weight(.semibold))
-                Text("Used for cost everywhere in Burnrate. They replace the built-in prices for that provider, and costs a tool logs as $0.")
+                Text("Used for cost everywhere in Burnrate. They replace the public list prices for that provider, and costs a tool logs as $0. Without one, models are priced from Anthropic's list and OpenRouter's public list (≈).")
                     .font(.caption).foregroundStyle(.secondary)
                 ForEach(s.prices.keys.sorted(), id: \.self) { p in
                     HStack {
@@ -130,9 +130,9 @@ struct BudgetEditor: View {
                         Toggle("Set a price for \(budget.provider)", isOn: $hasPrice)
                         if hasPrice { PriceFields(price: $price) }
                     } footer: {
-                        Text(hasPrice || Self.hasBuiltInPrice(budget.provider)
+                        Text(hasPrice
                              ? "Cost uses these prices for all of this provider's usage."
-                             : "Without a price, models Burnrate doesn't know count as $0.")
+                             : "Without your price, cost uses Anthropic's and OpenRouter's public list prices (approximate). Models with no public price count as $0.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -160,8 +160,6 @@ struct BudgetEditor: View {
         case .requests: "Limit (requests)"
         }
     }
-
-    private static func hasBuiltInPrice(_ provider: String) -> Bool { builtInProviders.contains(provider) }
 
     private func loadPrice() {
         if let p = app.budgetSettings.prices[budget.provider] {

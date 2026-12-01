@@ -87,7 +87,8 @@ and add `--zap` to also delete the usage history.
   other, set a daily, weekly or monthly limit on cost, tokens or requests, plus your own price
   per million tokens. It shows up as a quota card, measured from local usage only.
 - **Cost estimates.** pi and omp report their own cost. Claude Code and Zed usage is priced
-  at API list rates, a yardstick for what your subscription is worth.
+  at API list rates (Anthropic's, and OpenRouter's public price list for everything else), a
+  yardstick for what your subscription or company endpoint is worth.
 - **History that outlives your logs.** Claude Code deletes transcripts after 30 days. Burnrate
   keeps everything it has read, and backfills older days from Claude Code's stats cache.
 - **Quietly always on.** It starts at login in the menu bar, restarts itself if it crashes,
@@ -180,8 +181,12 @@ says "rate limited", Burnrate uses a recent reading from that HUD's cache.
 pi and omp costs are what those tools report. Claude Code and Zed don't log cost, so their cost is an
 **API-equivalent estimate** at list prices, with 5-minute and 1-hour cache writes priced
 separately and fast mode at 2×. It shows what your subscription is worth; it isn't a bill.
-Prices live in [`Pricing.table`](Sources/Burnrate/Core/Models.swift) and are re-applied to all
-history on every launch.
+Claude prices live in [`Pricing.table`](Sources/Burnrate/Core/Models.swift). Every other model
+is priced from [OpenRouter's public model list](https://openrouter.ai/api/v1/models), downloaded
+once a day without a key. A model OpenRouter doesn't list by its exact name is matched after
+dropping a release suffix (`qwen3.8-flash-next` is priced as `qwen3.8-flash`), and its cost is
+marked ≈ on the Models page. Models on local runtimes (LM Studio, Ollama) are free, and models
+with no public price count as $0. Prices are re-applied to all history whenever they change.
 
 ### Budgets and custom prices
 
@@ -192,7 +197,7 @@ per day, per week (from a weekday you choose) or per month (from a day you choos
 reads no keys and contacts nothing for this. It sums the usage already in its database.
 
 A provider price (USD per million input, output, cache-read and cache-write tokens; cache
-prices default to the input price) replaces the built-in price table for that provider, and
+prices default to the input price) replaces the public list prices for that provider, and
 also costs a tool logged as $0. It applies to all history, so cost budgets and every cost
 chart use it.
 
@@ -214,7 +219,8 @@ Zed doesn't record cache reads per request.
 ## Privacy
 
 - **Everything stays on your Mac.** The only network calls are the plan-limit checks, to
-  Anthropic, GitHub and OpenRouter.
+  Anthropic, GitHub and OpenRouter, and a daily download of OpenRouter's public price list,
+  which sends no key or account details.
 - **No prompts, replies or file contents are stored.** Per model response, Burnrate keeps
   time, agent, session, project folder, provider, model, token counts and cost. It also keeps
   session titles, tool names, and every quota reading.

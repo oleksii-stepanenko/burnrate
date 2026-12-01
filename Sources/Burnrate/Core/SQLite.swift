@@ -108,6 +108,11 @@ final class Statement {
     func optString(_ i: Int32) -> String? {
         sqlite3_column_type(stmt, i) == SQLITE_NULL ? nil : string(i)
     }
+    func blob(_ i: Int32) -> Data {
+        let n = Int(sqlite3_column_bytes(stmt, i))
+        guard n > 0, let p = sqlite3_column_blob(stmt, i) else { return Data() }
+        return Data(bytes: p, count: n)
+    }
     func optDouble(_ i: Int32) -> Double? {
         sqlite3_column_type(stmt, i) == SQLITE_NULL ? nil : double(i)
     }

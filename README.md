@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>See how fast you're burning through your AI coding agents.</strong><br>
-  Token usage, cost and plan limits for Claude Code, pi and omp, live in your macOS menu bar.
+  Token usage, cost and plan limits for Claude Code, pi, omp and Zed, live in your macOS menu bar.
 </p>
 
 <p align="center">
@@ -78,18 +78,19 @@ and add `--zap` to also delete the usage history.
   key limits and free-model requests. Each is colour-coded, with reset countdowns.
 - **Every token, per model, per day.** Input, output, cache read/write and reasoning tokens,
   stacked by model. Switch between all tokens, input + output, output only, or estimated cost.
-- **Three agents, one view.** Claude Code (including sub-agents and advisor calls), pi and
-  omp. Filter to one agent with a click.
+- **Four agents, one view.** Claude Code (including sub-agents and advisor calls), pi, omp
+  and Zed's agent panel. Filter to one agent with a click.
 - **Sessions you can inspect.** Every session, with its title, project, models, duration,
   tokens and cost. Select one for a per-model breakdown and the tools it called.
 - **When and where you work.** A weekday × hour heatmap, plus top projects and top tools.
-- **Cost estimates.** pi and omp report their own cost. Claude Code usage is priced at API
-  list rates, a yardstick for what your subscription is worth.
+- **Cost estimates.** pi and omp report their own cost. Claude Code and Zed usage is priced
+  at API list rates, a yardstick for what your subscription is worth.
 - **History that outlives your logs.** Claude Code deletes transcripts after 30 days. Burnrate
   keeps everything it has read, and backfills older days from Claude Code's stats cache.
 - **Quietly always on.** It starts at login in the menu bar, restarts itself if it crashes,
   and shows a Dock icon only while the dashboard is open.
-- **Native and light.** SwiftUI and Swift Charts, no dependencies, light and dark mode.
+- **Native and light.** SwiftUI and Swift Charts, light and dark mode. The only dependency is
+  zstd, to read Zed's compressed threads.
   It reads only the bytes appended since the last check.
 
 ## Screenshots
@@ -136,9 +137,10 @@ flowchart LR
         CC["~/.claude/projects<br/>Claude Code sessions"]
         PI["~/.pi/agent/sessions<br/>pi sessions"]
         OMP["~/.omp/agent/sessions<br/>omp sessions"]
+        ZED["Zed threads.db<br/>Zed agent threads"]
         CREDS["Stored logins<br/>(read-only)"]
     end
-    CC & PI & OMP -->|new lines every 10 s| DB[("Burnrate database<br/>usage.sqlite")]
+    CC & PI & OMP & ZED -->|new data every 10 s| DB[("Burnrate database<br/>usage.sqlite")]
     CREDS --> Q["Plan-limit checks"]
     Q <-->|every 2–5 min| API["Anthropic · GitHub · OpenRouter"]
     Q --> DB
@@ -151,6 +153,7 @@ flowchart LR
 | **Claude Code archive** | `~/.claude/stats-cache.json` | Per-day, per-model totals for days whose transcripts are already deleted |
 | **pi** | `~/.pi/agent/sessions/**/*.jsonl` | Tokens and the cost pi reports |
 | **omp** (oh-my-pi) | `~/.omp/agent/sessions/**/*.jsonl` | Tokens and the cost omp reports; sub-agents roll up to their parent session |
+| **Zed** | `~/Library/Application Support/Zed/threads/threads.db` | Tokens, requests and tools per agent thread; sub-agents roll up to their parent thread (see below) |
 | **Claude limits** | `api.anthropic.com` with Claude Code's Keychain login | 5-hour, weekly and per-model limits, extra usage |
 | **GitHub Copilot** | `api.github.com` with omp's (or pi's) Copilot login | Monthly premium requests |
 | **OpenRouter** | `openrouter.ai` with every key omp and pi hold | Balance, key spend limits, free-model daily requests, spend |
@@ -159,7 +162,7 @@ flowchart LR
 
 | What | Every |
 |---|---|
-| Session logs (only new bytes are read) | 10 s |
+| Session logs (only new bytes are read) and Zed threads (only changed threads are read) | 10 s |
 | Claude limits | 2 min |
 | GitHub Copilot quota | 5 min |
 | OpenRouter | 5 min |
@@ -171,11 +174,26 @@ says "rate limited", Burnrate uses a recent reading from that HUD's cache.
 
 ### Cost estimates
 
-pi and omp costs are what those tools report. Claude Code doesn't log cost, so its cost is an
+pi and omp costs are what those tools report. Claude Code and Zed don't log cost, so their cost is an
 **API-equivalent estimate** at list prices, with 5-minute and 1-hour cache writes priced
 separately and fast mode at 2×. It shows what your subscription is worth; it isn't a bill.
 Prices live in [`Pricing.table`](Sources/Burnrate/Core/Models.swift) and are re-applied to all
 history on every launch.
+
+### Zed
+
+Burnrate reads Zed's own agent (the agent panel with Zed's built-in models, Copilot,
+OpenRouter, Ollama and so on). Threads run by external agents, such as Claude Code over ACP,
+are skipped, because those agents' own logs are already counted.
+
+Zed stores tokens per thread rather than per response, and its messages have no timestamps.
+So each time Burnrate sees a thread change, it records what was added since its last look, at
+the thread's last-updated time. A thread you work on across several days is split across those
+days only while Burnrate is running; history imported on first launch is dated at each thread's
+last update. Requests are counted from the agent's responses. Zed only started keeping running
+token totals in mid-2026. Older threads keep just the last request of each prompt, so their
+token counts are a lower bound. Zed threads aren't counted in "zero-cache-read turns", because
+Zed doesn't record cache reads per request.
 
 ## Privacy
 

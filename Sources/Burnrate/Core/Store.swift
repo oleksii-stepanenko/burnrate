@@ -11,6 +11,8 @@ struct Totals: Sendable {
     var turns = 0
     /// Turns that read nothing from the prompt cache (a cold or invalidated cache).
     var zeroCacheTurns = 0
+    /// Turns whose cache reads are known per request (all but Zed): the base for `zeroCacheTurns`.
+    var cacheTrackedTurns = 0
     /// Input tokens sent by advisor sub-calls, which forward the transcript uncached.
     var advisorInput = 0
     var all: Int { input + output + cacheRead + cacheWrite }
@@ -181,6 +183,7 @@ actor Store {
         // Columns added after the first release.
         try? db.exec("ALTER TABLE limit_snapshots ADD COLUMN used REAL")
         try? db.exec("ALTER TABLE limit_snapshots ADD COLUMN total REAL")
+        try? db.exec("ALTER TABLE usage ADD COLUMN calls INTEGER DEFAULT 1")
         try Store.repriceEstimates(db)
     }
 
@@ -196,7 +199,9 @@ actor Store {
 
     func installedSources() -> [Source] {
         if demo { return Source.allCases }
-        return roots.filter { FileManager.default.fileExists(atPath: $0.1) }.map(\.0)
+        var out = roots.filter { FileManager.default.fileExists(atPath: $0.1) }.map(\.0)
+        if FileManager.default.fileExists(atPath: ZedParser.dbPath) { out.append(.zed) }
+        return out
     }
 
     /// Reads any new bytes appended to session files. Returns the number of new usage rows.
@@ -230,7 +235,10 @@ actor Store {
                 added += ingestFile(path: path, root: root, source: source, size: size, mtime: mtime, state: state)
             }
         }
-        if !demo { added += importClaudeStatsCache() }
+        if !demo {
+            added += importClaudeStatsCache()
+            added += ingestZed()
+        }
         return added
     }
 
@@ -307,6 +315,90 @@ actor Store {
         return rows.count
     }
 
+    /// Reads Zed agent threads changed since the last pass. Tokens and requests are kept per
+    /// thread, so each pass adds a row with what grew beyond the rows already stored for that
+    /// thread, stamped at the thread's `updated_at`. Reprocessing a thread is therefore harmless,
+    /// and a thread used over several days is spread over them (as far as Burnrate saw it change).
+    private func ingestZed() -> Int {
+        let path = ZedParser.dbPath
+        let fm = FileManager.default
+        let stamp = ["", "-wal"].map { (try? fm.attributesOfItem(atPath: path + $0))?[.modificationDate] as? Date }
+            .map { String($0?.timeIntervalSince1970 ?? 0) }.joined(separator: "/")
+        guard fm.fileExists(atPath: path), meta("zed_mtime") != stamp,
+              let zdb = try? SQLiteDB(path: path, readOnly: true) else { return 0 }
+
+        // Sub-agent threads roll up to their top-level thread, like omp's.
+        let parents = Dictionary((try? zdb.query("SELECT id, parent_id FROM threads WHERE parent_id IS NOT NULL") {
+            ($0.string(0), $0.string(1))
+        }) ?? [], uniquingKeysWith: { a, _ in a })
+        func root(_ id: String) -> String {
+            var cur = id, seen: Set<String> = []
+            while let p = parents[cur], seen.insert(cur).inserted { cur = p }
+            return cur
+        }
+
+        // Look back a few minutes past the watermark in case Zed saved threads out of order.
+        let watermark = meta("zed_updated_at") ?? ""
+        let since = ZedParser.date(watermark).map {
+            String(ISO8601DateFormatter().string(from: $0.addingTimeInterval(-300)).prefix(19))
+        } ?? ""
+        var newest = watermark
+        var out = ParseOutput()
+        let threads = (try? zdb.query("""
+            SELECT id, summary, updated_at, data_type, data, parent_id, folder_paths FROM threads
+            WHERE updated_at > ? ORDER BY updated_at
+            """, [since]) { s in
+            (id: s.string(0), summary: s.string(1), updated: s.string(2), type: s.string(3), data: s.blob(4),
+             parent: s.optString(5), folders: s.optString(6))
+        }) ?? []
+
+        for th in threads {
+            newest = max(newest, th.updated)
+            // Threads run by external agents (Claude Code over ACP) have no model; their usage
+            // is already in that agent's own logs.
+            guard let t = ZedParser.decode(th.data, dataType: th.type), let rawModel = t.model,
+                  let date = ZedParser.date(th.updated) else { continue }
+            let session = root(th.id)
+            let project = th.folders?.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+            let ts = date.timeIntervalSince1970
+
+            let prefix = "zed|\(th.id)|"
+            let stored = (try? db.query("""
+                SELECT coalesce(sum(input),0), coalesce(sum(output),0), coalesce(sum(cache_read),0),
+                       coalesce(sum(cache_write_5m),0), coalesce(sum(calls),0)
+                FROM usage WHERE key >= ? AND key < ?
+                """, [prefix, prefix + "~"]) { [$0.int(0), $0.int(1), $0.int(2), $0.int(3), $0.int(4)] })?.first ?? [0, 0, 0, 0, 0]
+
+            var row = UsageRow(key: prefix + th.updated, source: .zed, sessionId: session, project: project,
+                               model: ModelNames.canonical(rawModel), provider: ZedParser.provider(t.provider), ts: ts)
+            // Editing an earlier prompt truncates a thread; never take back what was already counted.
+            row.input = max(0, t.input - stored[0])
+            row.output = max(0, t.output - stored[1])
+            row.cacheRead = max(0, t.cacheRead - stored[2])
+            row.cacheWrite5m = max(0, t.cacheWrite - stored[3])
+            row.calls = max(0, t.agentMessages - stored[4])
+            row.kind = th.parent == nil ? "main" : "subagent"
+            if row.input + row.output + row.cacheRead + row.cacheWrite5m + row.calls > 0 { out.usage.append(row) }
+
+            for tool in t.tools {
+                out.tools.append(ToolCallRow(key: "zed|\(th.id)|\(tool.id)", ts: ts, source: .zed, sessionId: session, tool: tool.name))
+            }
+            if th.parent == nil {
+                let title = th.summary.isEmpty ? t.title : th.summary
+                out.sessions.append(SessionMeta(id: th.id, source: .zed, title: title, cwd: project.isEmpty ? nil : project))
+            }
+        }
+        do {
+            try db.transaction { try write(out) }
+            setMeta("zed_mtime", stamp)
+            if !newest.isEmpty { setMeta("zed_updated_at", newest) }
+        } catch {
+            NSLog("Burnrate: Zed import failed: \(error)")
+            return 0
+        }
+        return out.usage.count
+    }
+
     private func ingestFile(path: String, root: String, source: Source, size: Int, mtime: Double, state: FileState) -> Int {
         guard let fh = FileHandle(forReadingAtPath: path) else { return 0 }
         defer { try? fh.close() }
@@ -343,14 +435,15 @@ actor Store {
         let cal = Calendar.current
         let up = try db.prepare("""
         INSERT INTO usage(key,source,session_id,project,model,provider,ts,hour,weekday,input,output,cache_read,
-            cache_write_5m,cache_write_1h,reasoning,cost,cost_estimated,fast,kind,is_error)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            cache_write_5m,cache_write_1h,reasoning,cost,cost_estimated,fast,kind,is_error,calls)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(key) DO UPDATE SET
             input=max(input,excluded.input), output=max(output,excluded.output),
             cache_read=max(cache_read,excluded.cache_read),
             cache_write_5m=max(cache_write_5m,excluded.cache_write_5m),
             cache_write_1h=max(cache_write_1h,excluded.cache_write_1h),
-            reasoning=max(reasoning,excluded.reasoning), cost=max(cost,excluded.cost)
+            reasoning=max(reasoning,excluded.reasoning), cost=max(cost,excluded.cost),
+            calls=max(calls,excluded.calls)
         """)
         for r in out.usage {
             let date = Date(timeIntervalSince1970: r.ts)
@@ -359,7 +452,7 @@ actor Store {
             let cost = r.reportedCost ?? estimate(r)
             up.bind([r.key, r.source.rawValue, r.sessionId, r.project, r.model, r.provider, r.ts,
                      comps.hour ?? 0, (comps.weekday ?? 1) - 1, r.input, r.output, r.cacheRead,
-                     r.cacheWrite5m, r.cacheWrite1h, r.reasoning, cost, estimated, r.fast, r.kind, r.isError])
+                     r.cacheWrite5m, r.cacheWrite1h, r.reasoning, cost, estimated, r.fast, r.kind, r.isError, r.calls])
             up.step()
         }
         let tool = try db.prepare("INSERT OR IGNORE INTO tool_calls VALUES(?,?,?,?,?)")
@@ -461,20 +554,23 @@ actor Store {
     private static let totalsCols = """
     coalesce(sum(input),0), coalesce(sum(output),0), coalesce(sum(cache_read),0),
     coalesce(sum(cache_write_5m+cache_write_1h),0), coalesce(sum(reasoning),0), coalesce(sum(cost),0),
-    coalesce(sum(CASE WHEN is_error=0 AND kind!='archive' THEN 1 ELSE 0 END),0),
+    coalesce(sum(CASE WHEN is_error=0 AND kind!='archive' THEN calls ELSE 0 END),0),
     count(DISTINCT CASE WHEN kind!='archive' THEN session_id END), coalesce(sum(is_error),0),
-    coalesce(sum(\(turnExpr)),0), coalesce(sum(CASE WHEN \(turnExpr) AND cache_read=0 THEN 1 ELSE 0 END),0),
-    coalesce(sum(CASE WHEN kind='advisor' THEN input ELSE 0 END),0)
+    coalesce(sum(CASE WHEN \(turnExpr) THEN calls ELSE 0 END),0),
+    coalesce(sum(CASE WHEN \(turnExpr) AND cache_read=0 AND source!='zed' THEN calls ELSE 0 END),0),
+    coalesce(sum(CASE WHEN kind='advisor' THEN input ELSE 0 END),0),
+    coalesce(sum(CASE WHEN \(turnExpr) AND source!='zed' THEN calls ELSE 0 END),0)
     """
+    /// Zed rows are left out of zero-cache turns: Zed keeps cache reads per thread, not per request.
     /// Number of columns `totalsCols` produces.
-    private static let totalsColCount: Int32 = 12
+    private static let totalsColCount: Int32 = 13
     private static let turnExpr = "(is_error=0 AND kind NOT IN ('archive','advisor'))"
 
     private func readTotals(_ s: Statement, from i: Int32) -> Totals {
         Totals(input: s.int(i), output: s.int(i + 1), cacheRead: s.int(i + 2), cacheWrite: s.int(i + 3),
                reasoning: s.int(i + 4), cost: s.double(i + 5), requests: s.int(i + 6),
                sessions: s.int(i + 7), errors: s.int(i + 8), turns: s.int(i + 9),
-               zeroCacheTurns: s.int(i + 10), advisorInput: s.int(i + 11))
+               zeroCacheTurns: s.int(i + 10), cacheTrackedTurns: s.int(i + 12), advisorInput: s.int(i + 11))
     }
 
     /// `live` drops archive rows, which have no real time of day, project or session.
@@ -548,9 +644,9 @@ actor Store {
             SELECT u.session_id, max(u.source), s.title,
                    coalesce(s.cwd, (SELECT project FROM usage f WHERE f.session_id = u.session_id ORDER BY f.ts LIMIT 1)),
                    min(u.ts), max(u.ts),
-                   sum(CASE WHEN u.is_error=0 THEN 1 ELSE 0 END), sum(\(total)), sum(u.output), sum(u.cost),
+                   sum(CASE WHEN u.is_error=0 THEN u.calls ELSE 0 END), sum(\(total)), sum(u.output), sum(u.cost),
                    group_concat(DISTINCT u.model),
-                   sum(CASE WHEN u.is_error=0 AND u.kind!='advisor' THEN 1 ELSE 0 END), sum(u.input),
+                   sum(CASE WHEN u.is_error=0 AND u.kind!='advisor' THEN u.calls ELSE 0 END), sum(u.input),
                    sum(u.cache_read+u.cache_write_5m+u.cache_write_1h), sum(CASE WHEN u.kind='advisor' THEN u.input ELSE 0 END)
             FROM usage u LEFT JOIN sessions s ON s.id = u.session_id \(wu)
             GROUP BY u.session_id ORDER BY max(u.ts) DESC LIMIT 1000

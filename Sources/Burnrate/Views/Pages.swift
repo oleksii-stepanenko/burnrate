@@ -51,8 +51,8 @@ struct OverviewPage: View {
                              detail: "of prompt tokens read from cache", symbol: "gauge.with.dots.needle.67percent",
                              help: "cache read ÷ (input + cache read + cache write)")
                     StatTile(title: "Zero-cache-read turns",
-                             value: t.turns > 0 ? String(format: "%.1f%%", Double(t.zeroCacheTurns) / Double(t.turns) * 100) : "—",
-                             detail: "\(t.zeroCacheTurns.formatted()) of \(t.turns.formatted()) turns", symbol: "exclamationmark.arrow.circlepath",
+                             value: t.cacheTrackedTurns > 0 ? String(format: "%.1f%%", Double(t.zeroCacheTurns) / Double(t.cacheTrackedTurns) * 100) : "—",
+                             detail: "\(t.zeroCacheTurns.formatted()) of \(t.cacheTrackedTurns.formatted()) turns" + (t.turns > t.cacheTrackedTurns ? " · Zed not tracked" : ""), symbol: "exclamationmark.arrow.circlepath",
                              help: "Turns that read nothing from the prompt cache: the first turn of a session, or a cache that expired or was invalidated.")
                     StatTile(title: "Today", value: Fmt.tokens(d.today.all),
                              detail: "\(Fmt.cost(d.today.cost)) · \(plural(d.today.turns, "turn"))", symbol: "sun.max")
@@ -482,6 +482,9 @@ struct HelpPage: View {
                                   exists: "\(home)/.pi/agent/sessions")
                         sourceRow("omp", "~/.omp/agent/sessions/**/*.jsonl", "Tokens and the cost omp reports; sub-agents roll up to their parent session.",
                                   exists: "\(home)/.omp/agent/sessions")
+                        sourceRow("Zed", "~/Library/Application Support/Zed/threads/threads.db",
+                                  "Zed's own agent threads (not external agents such as Claude Code, which are counted from their own logs). Zed keeps tokens per thread, not per response, so usage is dated when Burnrate sees a thread change. Threads from before mid-2026 only kept each prompt's last request, so their token counts are a lower bound. Sub-agents roll up to their parent thread; costs estimated at API list prices.",
+                                  exists: ZedParser.dbPath)
                         sourceRow("Claude limits", "api.anthropic.com · Claude Code login (Keychain)",
                                   "Session (5h), weekly and per-model limits, extra usage. The token is only read, never refreshed. The endpoint's rate limit is shared with other tools that poll it (such as the oh-my-claudecode HUD); when it says \"rate limited\", a recent reading from that HUD's cache is used.", exists: nil)
                         sourceRow("Copilot quota", "api.github.com · omp/pi Copilot login",

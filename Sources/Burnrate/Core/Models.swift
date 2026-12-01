@@ -1,7 +1,7 @@
 import Foundation
 
 enum Source: String, CaseIterable, Identifiable, Sendable, Hashable {
-    case claude, pi, omp
+    case claude, pi, omp, zed
 
     var id: String { rawValue }
 
@@ -10,6 +10,7 @@ enum Source: String, CaseIterable, Identifiable, Sendable, Hashable {
         case .claude: "Claude Code"
         case .pi: "pi"
         case .omp: "omp"
+        case .zed: "Zed"
         }
     }
 
@@ -20,6 +21,7 @@ enum Source: String, CaseIterable, Identifiable, Sendable, Hashable {
         case .claude: "sparkle"
         case .pi: "p.circle"
         case .omp: "o.circle"
+        case .zed: "z.circle"
         }
     }
 }
@@ -44,6 +46,9 @@ struct UsageRow: Sendable {
     var fast = false
     var kind = "main"
     var isError = false
+    /// Model requests this row stands for. One per row, except Zed rows, which add up
+    /// the requests made since a thread was last read.
+    var calls = 1
 }
 
 struct ToolCallRow: Sendable {
@@ -65,7 +70,9 @@ enum ModelNames {
     /// Canonical key used for grouping, so "claude-opus-4.6" (Copilot) and
     /// "claude-opus-4-6" (Claude Code) land in the same bucket.
     static func canonical(_ raw: String) -> String {
-        var m = raw.lowercased().trimmingCharacters(in: .whitespaces)
+        // Zed also stores display names such as "Claude Opus 4.5" or "Gemini 3 Pro (Preview)".
+        var m = raw.lowercased().trimmingCharacters(in: .whitespaces).replacingOccurrences(of: " ", with: "-")
+            .replacingOccurrences(of: "(", with: "").replacingOccurrences(of: ")", with: "")
         if m.hasPrefix("~") { m.removeFirst() }
         for prefix in ["anthropic/", "anthropic.", "us.anthropic.", "eu.anthropic."] where m.hasPrefix(prefix) {
             m.removeFirst(prefix.count)

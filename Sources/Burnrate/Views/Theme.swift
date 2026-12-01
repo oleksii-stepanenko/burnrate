@@ -43,7 +43,7 @@ enum Palette {
         .map { Color.adaptive(light: $0, dark: $1) }
     static let heatEmpty = Color.adaptive(light: 0xF0EFEC, dark: 0x262624)
 
-    static let sourceColors: [Source: Color] = [.claude: series[1], .pi: series[0], .omp: series[2]]
+    static let sourceColors: [Source: Color] = [.claude: series[1], .pi: series[0], .omp: series[2], .zed: series[6]]
 
     static func status(for percent: Double) -> (Color, String, String) {
         switch percent {

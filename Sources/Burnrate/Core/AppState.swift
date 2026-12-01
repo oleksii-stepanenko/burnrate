@@ -247,15 +247,9 @@ final class AppState: ObservableObject {
 
     func color(for model: String) -> Color { style(for: model).color }
 
-    /// How many models get their own series in stacked charts; the rest fold into "Other".
+    /// How many models get their own series in a chart; past that, the smallest fold into "Other"
+    /// (ranked within the chart's own range, and only when "Other" would hold 2+ models).
     static let chartSeriesCap = 10
-
-    /// Models that get their own series in charts; everything else folds into "Other".
-    var namedModels: Set<String> { Set(allTime.modelRank.prefix(Self.chartSeriesCap)) }
-
-    func seriesName(_ model: String) -> String {
-        namedModels.contains(model) ? ModelNames.display(model) : "Other"
-    }
 }
 
 // MARK: - CLI verification mode

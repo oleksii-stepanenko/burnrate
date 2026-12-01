@@ -227,49 +227,45 @@ struct UsageChart: View {
     @State private var selected: Date?
 
     private struct Series: Identifiable {
-        var id: String { "\(bucket.timeIntervalSince1970)|\(name)" }
+        var id: String { "\(bucket.timeIntervalSince1970)|\(key)" }
         let bucket: Date
-        let name: String
+        /// A model id, or `otherKey`.
+        let key: String
         let value: Double
     }
 
-    private func name(_ model: String) -> String {
-        focusModel != nil ? ModelNames.display(model) : app.seriesName(model)
+    private static let otherKey = "\u{1}other"
+
+    /// Models in this chart, ranked by their total in the visible range (not all time), so the
+    /// models that matter here get their own series. Colors come from the model, not the rank.
+    private var ranked: [String] {
+        var totals: [String: Double] = [:]
+        for p in points where focusModel == nil || p.model == focusModel { totals[p.model, default: 0] += metric.value(p) }
+        return totals.filter { $0.value > 0 }.sorted { $0.value > $1.value }.map(\.key)
     }
 
-    private var series: [Series] {
+    /// Series keys in stack and legend order. "Other" appears only when it would hold 2+ models.
+    private func domain(_ ranked: [String]) -> [String] {
+        let cap = AppState.chartSeriesCap
+        return ranked.count <= cap + 1 ? ranked : Array(ranked.prefix(cap)) + [Self.otherKey]
+    }
+
+    private func series(named: Set<String>, order: [String: Int]) -> [Series] {
         var acc: [String: Series] = [:]
         for p in points where focusModel == nil || p.model == focusModel {
-            let name = name(p.model)
-            let key = "\(p.bucket.timeIntervalSince1970)|\(name)"
-            acc[key] = Series(bucket: p.bucket, name: name, value: (acc[key]?.value ?? 0) + metric.value(p))
+            let key = named.contains(p.model) ? p.model : Self.otherKey
+            let id = "\(p.bucket.timeIntervalSince1970)|\(key)"
+            acc[id] = Series(bucket: p.bucket, key: key, value: (acc[id]?.value ?? 0) + metric.value(p))
         }
         // Stack in legend order inside each bucket, so segments never jump around.
-        let order = Dictionary(uniqueKeysWithValues: domain.enumerated().map { ($1, $0) })
         return acc.values.sorted {
-            $0.bucket != $1.bucket ? $0.bucket < $1.bucket : (order[$0.name] ?? .max) < (order[$1.name] ?? .max)
+            $0.bucket != $1.bucket ? $0.bucket < $1.bucket : (order[$0.key] ?? .max) < (order[$1.key] ?? .max)
         }
     }
 
-    /// Series order = all-time rank, so colors never move when the filter changes.
-    private var domain: [String] {
-        if let focusModel { return [ModelNames.display(focusModel)] }
-        let present = Set(points.map { name($0.model) })
-        var names = app.allTime.modelRank.prefix(AppState.chartSeriesCap).map(ModelNames.display).filter(present.contains)
-        if present.contains("Other") { names.append("Other") }
-        return names
-    }
+    private func label(_ key: String) -> String { key == Self.otherKey ? "Other" : ModelNames.display(key) }
 
-    private var colors: [Color] {
-        if let focusModel {
-            return [app.color(for: focusModel)]
-        }
-        return domain.map { name in
-            if name == "Other" { return Palette.other }
-            let model = app.allTime.modelRank.first { ModelNames.display($0) == name } ?? name
-            return app.color(for: model)
-        }
-    }
+    private func color(_ key: String) -> Color { key == Self.otherKey ? Palette.other : app.color(for: key) }
 
     private var unit: Calendar.Component { hourly ? .hour : .day }
 
@@ -285,9 +281,9 @@ struct UsageChart: View {
     }
 
     var body: some View {
-        let data = series
-        let names = domain
-        let palette = colors
+        let names = domain(ranked)
+        let data = series(named: Set(names), order: Dictionary(uniqueKeysWithValues: names.enumerated().map { ($1, $0) }))
+        let palette = names.map(color)
         VStack(alignment: .leading, spacing: 10) {
             if data.isEmpty {
                 ContentUnavailableView("No usage in this range", systemImage: "chart.bar",
@@ -297,7 +293,7 @@ struct UsageChart: View {
                 Chart {
                     ForEach(data) { s in
                         BarMark(x: .value("Time", s.bucket, unit: unit), y: .value(metric.rawValue, s.value))
-                            .foregroundStyle(by: .value("Model", s.name))
+                            .foregroundStyle(by: .value("Model", s.key))
                             .cornerRadius(2)
                             .opacity(selected == nil || bucketed(selected!) == s.bucket ? 1 : 0.45)
                     }
@@ -308,7 +304,7 @@ struct UsageChart: View {
                             .zIndex(-1)
                             .annotation(position: .top, spacing: 0,
                                         overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
-                                tooltip(for: b, data: data, names: names, palette: palette)
+                                tooltip(for: b)
                             }
                     }
                 }
@@ -329,32 +325,31 @@ struct UsageChart: View {
                 }
                 .frame(minHeight: height ?? 160, maxHeight: height ?? .infinity)
 
-                FlowLegend(items: zip(names, palette).map { ($0, $1) }, models: legendModels(names))
+                FlowLegend(items: names.map { (label($0), color($0)) },
+                           models: names.map { $0 == Self.otherKey ? nil : $0 })
             }
         }
     }
 
-    /// Display name → model id, so the legend can show family icons.
-    private func legendModels(_ names: [String]) -> [String: String] {
-        if let focusModel { return [ModelNames.display(focusModel): focusModel] }
-        var out: [String: String] = [:]
-        for m in app.allTime.modelRank.prefix(AppState.chartSeriesCap) where out[ModelNames.display(m)] == nil {
-            out[ModelNames.display(m)] = m
+    /// Every model used in the bucket, including those folded into "Other" in the bars.
+    private func tooltip(for bucket: Date) -> some View {
+        var totals: [String: Double] = [:]
+        for p in points where p.bucket == bucket && (focusModel == nil || p.model == focusModel) {
+            totals[p.model, default: 0] += metric.value(p)
         }
-        return out
-    }
-
-    @ViewBuilder
-    private func tooltip(for bucket: Date, data: [Series], names: [String], palette: [Color]) -> some View {
-        let rows = data.filter { $0.bucket == bucket }.sorted { $0.value > $1.value }
-        TooltipBox {
+        let rows = totals.filter { $0.value > 0 }.sorted { $0.value > $1.value }
+        let shown = rows.prefix(12), rest = rows.dropFirst(12)
+        return TooltipBox {
             Text(bucket, format: hourly ? .dateTime.weekday().hour().minute() : .dateTime.weekday(.wide).month().day())
                 .font(.caption.weight(.semibold))
             if rows.isEmpty {
                 Text("No usage").font(.caption).foregroundStyle(.secondary)
             } else {
-                ForEach(rows) { r in
-                    TooltipRow(color: palette[names.firstIndex(of: r.name) ?? 0], label: r.name, value: metric.format(r.value))
+                ForEach(Array(shown), id: \.key) { r in
+                    TooltipRow(color: app.color(for: r.key), label: ModelNames.display(r.key), value: metric.format(r.value))
+                }
+                if !rest.isEmpty {
+                    TooltipRow(color: Palette.other, label: "\(rest.count) more", value: metric.format(rest.reduce(0) { $0 + $1.value }))
                 }
                 if rows.count > 1 {
                     Divider()
@@ -367,11 +362,13 @@ struct UsageChart: View {
 
 struct FlowLegend: View {
     let items: [(String, Color)]
-    /// Label → model id, for labels that are models.
-    var models: [String: String] = [:]
+    /// Model id per item (same order), for items that are models.
+    var models: [String?] = []
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), alignment: .leading)], alignment: .leading, spacing: 6) {
-            ForEach(items, id: \.0) { LegendDot(color: $0.1, label: $0.0, model: models[$0.0]) }
+            ForEach(items.indices, id: \.self) { i in
+                LegendDot(color: items[i].1, label: items[i].0, model: models.indices.contains(i) ? models[i] : nil)
+            }
         }
     }
 }
@@ -386,32 +383,29 @@ struct ModelShareDonut: View {
     @State private var hoveredName: String?
 
     private struct Slice: Identifiable {
-        var id: String { name }
+        let id: String
         let name: String
         let value: Double
         let color: Color
         var model: String?
     }
 
+    /// The top models in this range get their own slice; "Other" only when it holds 2+ models.
     private var slices: [Slice] {
-        var named: [Slice] = []
-        var other = 0.0
-        for m in models {
+        let all = models.map { m -> Slice in
             let v: Double = switch metric {
             case .all: Double(m.totals.all)
             case .inOut: Double(m.totals.input + m.totals.output)
             case .output: Double(m.totals.output)
             case .cost: m.totals.cost
             }
-            if app.namedModels.contains(m.model) {
-                named.append(Slice(name: ModelNames.display(m.model), value: v, color: app.color(for: m.model), model: m.model))
-            } else {
-                other += v
-            }
-        }
-        named.sort { $0.value > $1.value }
-        if other > 0 { named.append(Slice(name: "Other", value: other, color: Palette.other)) }
-        return named.filter { $0.value > 0 }
+            // Keyed by id: two providers' models can share a display name.
+            return Slice(id: m.model, name: ModelNames.display(m.model), value: v, color: app.color(for: m.model), model: m.model)
+        }.filter { $0.value > 0 }.sorted { $0.value > $1.value }
+        let cap = AppState.chartSeriesCap
+        guard all.count > cap + 1 else { return all }
+        let other = all.dropFirst(cap).reduce(0) { $0 + $1.value }
+        return Array(all.prefix(cap)) + [Slice(id: "\u{1}other", name: "Other", value: other, color: Palette.other)]
     }
 
     private func slice(at angle: Double?, in data: [Slice]) -> Slice? {

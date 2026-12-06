@@ -113,9 +113,16 @@ struct ContentView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
                     if app.page.isFiltered {
-                        Picker("Agent", selection: sourceBinding) {
-                            Text("All agents").tag(Source?.none)
-                            ForEach(app.installed) { s in Text(s.label).tag(Source?.some(s)) }
+                        Picker("Agent", selection: agentBinding) {
+                            Text("All agents").tag("")
+                            ForEach(app.installed) { s in
+                                Text(s.label).tag(s.rawValue)
+                                if s == .claude, app.claudeProfileNames.count > 1 {
+                                    ForEach(app.claudeProfileNames, id: \.self) { p in
+                                        Text("    " + (p.isEmpty ? "~/.claude" : p)).tag("claude@\(p)")
+                                    }
+                                }
+                            }
                         }
                         .pickerStyle(.menu)
                         .frame(width: 130)
@@ -145,14 +152,25 @@ struct ContentView: View {
 
     private var subtitle: String {
         guard app.page.isFiltered else { return "" }
-        let agent = app.sources.count == 1 ? app.sources.first!.label : "All agents"
+        let agent = app.sources.count == 1
+            ? (app.filter.profile.map { $0.isEmpty ? "Claude Code · ~/.claude" : ClaudeProfile.label($0) } ?? app.sources.first!.label)
+            : "All agents"
         return "\(agent) · \(app.range == .all ? "all time" : app.range == .today ? "today" : "last \(app.range.rawValue.dropLast()) days")"
     }
 
-    private var sourceBinding: Binding<Source?> {
+    /// "" = all agents, "claude" = Claude Code (every profile), "claude@<name>" = one profile.
+    private var agentBinding: Binding<String> {
         Binding(
-            get: { app.sources.count == 1 ? app.sources.first : nil },
-            set: { app.sources = $0.map { [$0] } ?? Set(Source.allCases) }
+            get: {
+                guard app.sources.count == 1, let s = app.sources.first else { return "" }
+                if s == .claude, let p = app.filter.profile, app.claudeProfileNames.count > 1 { return "claude@\(p)" }
+                return s.rawValue
+            },
+            set: { tag in
+                let parts = tag.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+                app.profile = parts.count > 1 ? parts[1] : nil
+                app.sources = Source(rawValue: parts[0]).map { [$0] } ?? Set(Source.allCases)
+            }
         )
     }
 }
@@ -256,7 +274,7 @@ struct MenuBarPanel: View {
                         Circle().fill(Palette.good).frame(width: 6, height: 6)
                         Text(s.title ?? s.projectName).lineLimit(1)
                         Spacer()
-                        Text(s.source.shortLabel).font(.caption2).foregroundStyle(.secondary)
+                        Text(s.shortLabel).font(.caption2).foregroundStyle(.secondary)
                         Text(Fmt.tokens(s.tokens)).font(.caption.monospacedDigit())
                     }
                     .font(.callout)

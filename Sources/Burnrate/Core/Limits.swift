@@ -132,9 +132,10 @@ enum ClaudeLimitsClient {
 
     /// oh-my-claudecode's HUD polls the same endpoint (sharing its rate limit) and caches the
     /// result on disk. When we are rate-limited, a fresh reading from there is as good as ours.
-    static func omcHudCache(maxAge: TimeInterval = 15 * 60) -> (Date, [LimitWindow])? {
-        let url = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".claude/plugins/oh-my-claudecode/.usage-cache-anthropic.json")
+    /// `configDir` is the Claude Code profile's directory (default `~/.claude`).
+    static func omcHudCache(configDir: String? = nil, maxAge: TimeInterval = 15 * 60) -> (Date, [LimitWindow])? {
+        let dir = configDir ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude").path
+        let url = URL(fileURLWithPath: "\(dir)/plugins/oh-my-claudecode/.usage-cache-anthropic.json")
         guard let data = try? Data(contentsOf: url),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let d = root["data"] as? [String: Any],
@@ -150,6 +151,17 @@ enum ClaudeLimitsClient {
             guard let pct = (d["\(prefix)Percent"] as? NSNumber)?.doubleValue else { continue }
             let resets = (d["\(prefix)ResetsAt"] as? String).flatMap { iso.date(from: $0) }
             out.append(LimitWindow(id: id, label: label, percent: pct, resetsAt: resets))
+        }
+        // Enterprise seats have a spend limit instead of session/weekly windows.
+        if let spent = (d["enterpriseSpentUsd"] as? NSNumber)?.doubleValue,
+           let limit = (d["enterpriseLimitUsd"] as? NSNumber)?.doubleValue, limit > 0 {
+            let currency = d["enterpriseCurrency"] as? String ?? "USD"
+            var w = LimitWindow(id: "enterprise_spend", label: "Spend limit",
+                                percent: (d["enterpriseUtilization"] as? NSNumber)?.doubleValue ?? spent / limit * 100, resetsAt: nil)
+            w.used = spent
+            w.total = limit
+            w.detail = String(format: "%.2f of %.2f %@", spent, limit, currency)
+            out.append(w)
         }
         return out.isEmpty ? nil : (at, out)
     }

@@ -94,14 +94,16 @@ final class TimestampParser {
 
 // MARK: - Claude Code
 
-/// Parses `~/.claude/projects/<project>/<session>.jsonl` (and `<session>/subagents/*.jsonl`).
+/// Parses `~/.claude/projects/<project>/<session>.jsonl` (and `<session>/subagents/*.jsonl`),
+/// or the same under another profile's directory (`~/.claude-<name>`).
 /// Each assistant API response is written once per content block with the same
 /// `message.id`/`requestId`; the store merges those copies by taking the max of each field.
 struct ClaudeParser {
     let ts = TimestampParser()
 
-    func parse(_ data: Data, ctx: FileContext) -> (ParseOutput, Int) {
+    func parse(_ data: Data, ctx: FileContext, profile: ClaudeProfile) -> (ParseOutput, Int) {
         var out = ParseOutput()
+        let kp = profile.keyPrefix
         let isSubagent = ctx.path.contains("/subagents/")
         let consumed = LineScanner.forEachLine(data) { line in
             if line.contains(kAITitle, within: headerWindow) {
@@ -122,10 +124,11 @@ struct ClaudeParser {
             if out.fileCwd == nil, !cwd.isEmpty { out.fileCwd = cwd; out.fileSessionId = sessionId }
             let time = ts.parse(d["timestamp"]) ?? Date().timeIntervalSince1970
             let msgId = (msg["id"] as? String) ?? (d["uuid"] as? String) ?? UUID().uuidString
-            let baseKey = "cc|\(msgId)|\((d["requestId"] as? String) ?? "")"
+            let baseKey = "\(kp)|\(msgId)|\((d["requestId"] as? String) ?? "")"
 
             var row = UsageRow(key: baseKey, source: .claude, sessionId: sessionId, project: cwd,
-                               model: ModelNames.canonical(rawModel), provider: "anthropic", ts: time)
+                               model: profile.model(rawModel), provider: profile.provider, ts: time)
+            row.profile = profile.name
             row.input = int(usage["input_tokens"])
             row.output = int(usage["output_tokens"])
             row.cacheRead = int(usage["cache_read_input_tokens"])
@@ -142,7 +145,8 @@ struct ClaudeParser {
                 for (i, it) in iterations.enumerated() where (it["type"] as? String) == "advisor_message" {
                     let m = (it["model"] as? String) ?? (d["advisorModel"] as? String) ?? rawModel
                     var adv = UsageRow(key: "\(baseKey)|adv\(i)", source: .claude, sessionId: sessionId, project: cwd,
-                                       model: ModelNames.canonical(m), provider: "anthropic", ts: time)
+                                       model: profile.model(m), provider: profile.provider, ts: time)
+                    adv.profile = profile.name
                     adv.input = int(it["input_tokens"])
                     adv.output = int(it["output_tokens"])
                     adv.cacheRead = int(it["cache_read_input_tokens"])
@@ -156,7 +160,7 @@ struct ClaudeParser {
                 for block in content where (block["type"] as? String) == "tool_use" {
                     guard let name = block["name"] as? String else { continue }
                     let id = (block["id"] as? String) ?? "\(msgId)-\(name)"
-                    out.tools.append(ToolCallRow(key: "cc|\(id)", ts: time, source: .claude, sessionId: sessionId, tool: name))
+                    out.tools.append(ToolCallRow(key: "\(kp)|\(id)", ts: time, source: .claude, sessionId: sessionId, tool: name))
                 }
             }
         }

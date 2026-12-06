@@ -76,12 +76,16 @@ struct OverviewPage: View {
                     }
                     Card(title: "By agent", subtitle: "Tokens and estimated cost per tool") {
                         RankedBars(items: d.bySource.map {
-                            .init(id: $0.source.rawValue, label: $0.source.label, value: Double($0.totals.all),
+                            .init(id: $0.id, label: $0.label, value: Double($0.totals.all),
                                   valueText: "\(Fmt.tokens($0.totals.all)) · \(Fmt.cost($0.totals.cost))",
                                   detail: plural($0.totals.sessions, "session"),
                                   color: Palette.sourceColors[$0.source] ?? Palette.other)
                         }) { item in
-                            app.sources = [Source(rawValue: item.id) ?? .claude]
+                            let parts = item.id.split(separator: "@", maxSplits: 1).map(String.init)
+                            // The plain Claude Code bar is `~/.claude` alone only when other profiles have their own bars.
+                            app.profile = parts.count > 1 ? parts[1]
+                                : (parts[0] == Source.claude.rawValue && app.claudeProfileNames.count > 1 ? "" : nil)
+                            app.sources = [Source(rawValue: parts[0]) ?? .claude]
                         }
                         Text("Click an agent to filter the dashboard").font(.caption2).foregroundStyle(.tertiary)
                     }
@@ -221,7 +225,7 @@ struct SessionsPage: View {
             }
             .width(min: 130, ideal: 170)
             TableColumn("Project") { Text($0.projectName).helpIfPresent($0.project) }.width(min: 70, ideal: 100)
-            TableColumn("") { s in SourceIcon(source: s.source).help(s.source.label) }.width(16)
+            TableColumn("") { s in SourceIcon(source: s.source).help(s.label) }.width(16)
             TableColumn("Models") { s in
                 HStack(spacing: 4) {
                     ForEach(s.models.prefix(2), id: \.self) { m in
@@ -286,7 +290,7 @@ struct SessionInspector: View {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Label { Text(session.source.label) } icon: { SourceIcon(source: session.source, size: 11) }
+                        Label { Text(session.label) } icon: { SourceIcon(source: session.source, size: 11) }
                             .font(.caption).foregroundStyle(.secondary)
                         if session.isActive {
                             Text("Active").font(.caption2.weight(.semibold)).foregroundStyle(Palette.good)
@@ -494,6 +498,9 @@ struct HelpPage: View {
                         sourceRow("Claude Code archive", "~/.claude/stats-cache.json",
                                   "Daily per-model totals for days whose transcripts are already gone. Per-model totals are exact; the split across days of cache tokens is estimated.",
                                   exists: "\(home)/.claude/stats-cache.json")
+                        sourceRow("Claude Code profiles", "~/.claude-<name>/projects/**/*.jsonl",
+                                  "Other config dirs (CLAUDE_CONFIG_DIR, claude-gw). A dir with settings.overlay.json goes through the CORS Anywhere gateway: its rows get the gateway's provider and real model. Other logins show their limits from oh-my-claudecode's HUD cache in that dir.",
+                                  exists: ClaudeProfile.discover(home: home, resolveGateway: false).dropFirst().first?.projectsDir ?? "\(home)/.claude-<name>")
                         sourceRow("pi", "~/.pi/agent/sessions/**/*.jsonl", "Tokens and the cost pi reports.",
                                   exists: "\(home)/.pi/agent/sessions")
                         sourceRow("omp", "~/.omp/agent/sessions/**/*.jsonl", "Tokens and the cost omp reports; sub-agents roll up to their parent session.",

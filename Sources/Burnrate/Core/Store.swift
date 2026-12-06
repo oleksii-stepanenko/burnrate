@@ -81,6 +81,10 @@ struct SessionSummary: Identifiable, Sendable {
     let advisorInput: Int
     let cost: Double
     let models: [String]
+    /// Claude Code profile; empty for `~/.claude` and other agents.
+    var profile = ""
+    var label: String { source == .claude ? ClaudeProfile.label(profile) : source.label }
+    var shortLabel: String { source == .claude ? ClaudeProfile.shortLabel(profile) : source.shortLabel }
     var projectName: String { project.isEmpty ? "—" : URL(fileURLWithPath: project).lastPathComponent }
     var displayTitle: String { title.flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled session" }
     var isActive: Bool { Date().timeIntervalSince(end) < 600 }
@@ -94,9 +98,12 @@ struct NamedCount: Identifiable, Sendable {
 }
 
 struct SourceTotal: Identifiable, Sendable {
-    var id: String { source.rawValue }
+    var id: String { profile.isEmpty ? source.rawValue : "\(source.rawValue)@\(profile)" }
     let source: Source
+    /// Claude Code profile; empty for `~/.claude` and other agents.
+    var profile = ""
     let totals: Totals
+    var label: String { source == .claude ? ClaudeProfile.label(profile) : source.label }
 }
 
 struct LimitPoint: Identifiable, Sendable {
@@ -111,6 +118,8 @@ struct Filter: Sendable, Equatable {
     var since: Date?
     var sources: Set<Source>
     var hourly: Bool
+    /// One Claude Code profile ("" = `~/.claude`); nil for all of them.
+    var profile: String? = nil
 }
 
 struct DashboardData: Sendable {
@@ -188,6 +197,7 @@ actor Store {
         try? db.exec("ALTER TABLE limit_snapshots ADD COLUMN used REAL")
         try? db.exec("ALTER TABLE limit_snapshots ADD COLUMN total REAL")
         try? db.exec("ALTER TABLE usage ADD COLUMN calls INTEGER DEFAULT 1")
+        try? db.exec("ALTER TABLE usage ADD COLUMN profile TEXT DEFAULT ''")
         settings = (try? db.query("SELECT value FROM meta WHERE key='budget_settings'") { $0.string(0) })?.first
             .flatMap { try? JSONDecoder().decode(BudgetSettings.self, from: Data($0.utf8)) } ?? BudgetSettings()
         catalog = (try? db.query("SELECT value FROM meta WHERE key='price_catalog'") { $0.string(0) })?.first
@@ -199,17 +209,33 @@ actor Store {
 
     private struct FileState { var size: Int; var mtime: Double; var offset: Int; var sessionId: String?; var cwd: String? }
 
-    private var roots: [(Source, String)] {
-        demo ? [] : [(.claude, "\(home)/.claude/projects"),
-         (.pi, "\(home)/.pi/agent/sessions"),
-         (.omp, "\(home)/.omp/agent/sessions")]
+    private var roots: [(Source, String, ClaudeProfile?)] {
+        demo ? [] : claudeProfiles().filter { !$0.unresolved }.map { (.claude, $0.projectsDir, $0) } + [
+            (.pi, "\(home)/.pi/agent/sessions", nil),
+            (.omp, "\(home)/.omp/agent/sessions", nil)]
     }
 
     func installedSources() -> [Source] {
         if demo { return Source.allCases }
-        var out = roots.filter { FileManager.default.fileExists(atPath: $0.1) }.map(\.0)
+        var out: [Source] = []
+        for (source, dir, _) in roots where !out.contains(source) && FileManager.default.fileExists(atPath: dir) {
+            out.append(source)
+        }
         if FileManager.default.fileExists(atPath: ZedParser.dbPath) { out.append(.zed) }
         return out
+    }
+
+    private var profiles: [ClaudeProfile] = []
+    private var profilesAt = Date.distantPast
+
+    /// Claude Code profiles (`~/.claude` and `~/.claude-<name>`), looked up again every minute
+    /// so new profiles and gateway preset switches are picked up while the app runs.
+    func claudeProfiles() -> [ClaudeProfile] {
+        if demo { return [] }
+        if Date().timeIntervalSince(profilesAt) < 60, !profiles.isEmpty { return profiles }
+        profiles = ClaudeProfile.discover(home: home)
+        profilesAt = Date()
+        return profiles
     }
 
     /// Reads any new bytes appended to session files. Returns the number of new usage rows.
@@ -227,7 +253,7 @@ actor Store {
 
         var added = 0
         let fm = FileManager.default
-        for (source, root) in roots {
+        for (source, root, profile) in roots {
             guard let en = fm.enumerator(at: URL(fileURLWithPath: root),
                                          includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey])
             else { continue }
@@ -240,7 +266,7 @@ actor Store {
                 var state = known[path] ?? FileState(size: 0, mtime: 0, offset: 0)
                 if state.size == size && state.mtime == mtime { continue }
                 if size < state.offset { state.offset = 0 } // truncated or rewritten
-                added += ingestFile(path: path, root: root, source: source, size: size, mtime: mtime, state: state)
+                added += ingestFile(path: path, root: root, source: source, profile: profile, size: size, mtime: mtime, state: state)
             }
         }
         if !demo {
@@ -287,7 +313,7 @@ actor Store {
         df.dateFormat = "yyyy-MM-dd"
         df.timeZone = .current
         let liveDays = Set((try? db.query("""
-            SELECT DISTINCT strftime('%Y-%m-%d', ts, 'unixepoch', 'localtime') FROM usage WHERE source='claude' AND kind!='archive'
+            SELECT DISTINCT strftime('%Y-%m-%d', ts, 'unixepoch', 'localtime') FROM usage WHERE source='claude' AND profile='' AND kind!='archive'
             """) { $0.string(0) }) ?? [])
 
         var rows: [UsageRow] = []
@@ -407,7 +433,8 @@ actor Store {
         return out.usage.count
     }
 
-    private func ingestFile(path: String, root: String, source: Source, size: Int, mtime: Double, state: FileState) -> Int {
+    private func ingestFile(path: String, root: String, source: Source, profile: ClaudeProfile?,
+                            size: Int, mtime: Double, state: FileState) -> Int {
         guard let fh = FileHandle(forReadingAtPath: path) else { return 0 }
         defer { try? fh.close() }
         do { try fh.seek(toOffset: UInt64(state.offset)) } catch { return 0 }
@@ -423,7 +450,11 @@ actor Store {
             if rel.count >= 3 { ctx.parentSessionId = pi.idFromStem(String(rel[rel.count - 2])) }
         }
 
-        let (out, consumed) = source == .claude ? claude.parse(data, ctx: ctx) : pi.parse(data, ctx: ctx)
+        let (out, consumed) = if source == .claude, let profile {
+            claude.parse(data, ctx: ctx, profile: profile)
+        } else {
+            pi.parse(data, ctx: ctx)
+        }
         let sessionId = out.fileSessionId ?? state.sessionId
         let cwd = out.fileCwd ?? state.cwd
         do {
@@ -439,12 +470,31 @@ actor Store {
         return out.usage.count
     }
 
+    /// Lowercased provider id → the spelling already in use.
+    private var providerSpellings: [String: String]?
+
+    /// The same provider can be spelled differently by different tools ("OpenRama" in Zed,
+    /// "OpenRAMA" from the gateway). The spelling of the user's budgets and prices wins, then
+    /// the one first stored, so every source's rows share one provider.
+    private func providerSpelling(_ p: String) -> String {
+        if providerSpellings == nil {
+            var m: [String: String] = [:]
+            for k in Array(settings.prices.keys) + settings.budgets.map(\.provider) + knownProviders() where m[k.lowercased()] == nil {
+                m[k.lowercased()] = k
+            }
+            providerSpellings = m
+        }
+        if let s = providerSpellings![p.lowercased()] { return s }
+        providerSpellings![p.lowercased()] = p
+        return p
+    }
+
     private func write(_ out: ParseOutput) throws {
         let cal = Calendar.current
         let up = try db.prepare("""
         INSERT INTO usage(key,source,session_id,project,model,provider,ts,hour,weekday,input,output,cache_read,
-            cache_write_5m,cache_write_1h,reasoning,cost,cost_estimated,fast,kind,is_error,calls)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            cache_write_5m,cache_write_1h,reasoning,cost,cost_estimated,fast,kind,is_error,calls,profile)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(key) DO UPDATE SET
             input=max(input,excluded.input), output=max(output,excluded.output),
             cache_read=max(cache_read,excluded.cache_read),
@@ -453,7 +503,8 @@ actor Store {
             reasoning=max(reasoning,excluded.reasoning), cost=max(cost,excluded.cost),
             calls=max(calls,excluded.calls)
         """)
-        for r in out.usage {
+        for var r in out.usage {
+            r.provider = providerSpelling(r.provider)
             let date = Date(timeIntervalSince1970: r.ts)
             let comps = cal.dateComponents([.hour, .weekday], from: date)
             // cost_estimated: 0 = reported by the tool, 1 = estimated, 2 = a user price replacing a
@@ -462,7 +513,7 @@ actor Store {
             let cost = estimated > 0 ? estimate(r) : r.reportedCost!
             up.bind([r.key, r.source.rawValue, r.sessionId, r.project, r.model, r.provider, r.ts,
                      comps.hour ?? 0, (comps.weekday ?? 1) - 1, r.input, r.output, r.cacheRead,
-                     r.cacheWrite5m, r.cacheWrite1h, r.reasoning, cost, estimated, r.fast, r.kind, r.isError, r.calls])
+                     r.cacheWrite5m, r.cacheWrite1h, r.reasoning, cost, estimated, r.fast, r.kind, r.isError, r.calls, r.profile])
             up.step()
         }
         let tool = try db.prepare("INSERT OR IGNORE INTO tool_calls VALUES(?,?,?,?,?)")
@@ -571,6 +622,7 @@ actor Store {
     func saveBudgetSettings(_ new: BudgetSettings) {
         let repricing = new.prices != settings.prices
         settings = new
+        providerSpellings = nil
         if let data = try? JSONEncoder().encode(new) { setMeta("budget_settings", String(decoding: data, as: UTF8.self)) }
         if repricing { try? Store.repriceEstimates(db, prices: new.prices, catalog: catalog) }
     }
@@ -707,7 +759,8 @@ actor Store {
     }
 
     /// `live` drops archive rows, which have no real time of day, project or session.
-    private func whereClause(_ f: Filter, since: Date? = nil, table: String = "", live: Bool = false) -> (String, [Any?]) {
+    /// `tools` is for `tool_calls`, which has no profile column: there the profile is in the key prefix.
+    private func whereClause(_ f: Filter, since: Date? = nil, table: String = "", live: Bool = false, tools: Bool = false) -> (String, [Any?]) {
         var parts: [String] = live ? ["\(table)kind != 'archive'"] : []
         var params: [Any?] = []
         if let s = since ?? f.since { parts.append("\(table)ts >= ?"); params.append(s.timeIntervalSince1970) }
@@ -716,6 +769,15 @@ actor Store {
             parts.append("\(table)source IN (\(srcs.map { _ in "?" }.joined(separator: ",")))")
             params.append(contentsOf: srcs as [Any?])
             if srcs.isEmpty { parts.append("0") }
+        }
+        if let profile = f.profile {
+            if tools {
+                parts.append("\(table)key LIKE ?")
+                params.append(profile.isEmpty ? "cc|%" : "cc@\(profile)|%")
+            } else {
+                parts.append("\(table)profile = ?")
+                params.append(profile)
+            }
         }
         return (parts.isEmpty ? "" : "WHERE " + parts.joined(separator: " AND "), params)
     }
@@ -735,7 +797,9 @@ actor Store {
         d.totals = totals(f)
         d.today = totals(f, since: Calendar.current.startOfDay(for: now))
         d.lastHour = totals(f, since: now.addingTimeInterval(-3600))
-        d.claudeLast5h = totals(Filter(since: nil, sources: [.claude], hourly: false), since: now.addingTimeInterval(-5 * 3600))
+        // The 5-hour session window belongs to the `~/.claude` login only.
+        d.claudeLast5h = totals(Filter(since: nil, sources: [.claude], hourly: false), since: now.addingTimeInterval(-5 * 3600),
+                                extra: "profile=''")
 
         let bucketExpr = f.hourly
             ? "strftime('%Y-%m-%d %H:00:00', ts, 'unixepoch', 'localtime')"
@@ -780,7 +844,8 @@ actor Store {
                    sum(CASE WHEN u.is_error=0 THEN u.calls ELSE 0 END), sum(\(total)), sum(u.output), sum(u.cost),
                    group_concat(DISTINCT u.model),
                    sum(CASE WHEN u.is_error=0 AND u.kind!='advisor' THEN u.calls ELSE 0 END), sum(u.input),
-                   sum(u.cache_read+u.cache_write_5m+u.cache_write_1h), sum(CASE WHEN u.kind='advisor' THEN u.input ELSE 0 END)
+                   sum(u.cache_read+u.cache_write_5m+u.cache_write_1h), sum(CASE WHEN u.kind='advisor' THEN u.input ELSE 0 END),
+                   max(u.profile)
             FROM usage u LEFT JOIN sessions s ON s.id = u.session_id \(wu)
             GROUP BY u.session_id ORDER BY max(u.ts) DESC LIMIT 1000
             """, pu) { s in
@@ -789,16 +854,19 @@ actor Store {
                            end: Date(timeIntervalSince1970: s.double(5)), requests: s.int(6), turns: s.int(11),
                            tokens: s.int(7), input: s.int(12), output: s.int(8), cache: s.int(13),
                            advisorInput: s.int(14), cost: s.double(9),
-                           models: s.string(10).split(separator: ",").map(String.init))
+                           models: s.string(10).split(separator: ",").map(String.init), profile: s.optString(15) ?? "")
         }) ?? []
 
-        let (wt, pt) = whereClause(f)
+        let (wt, pt) = whereClause(f, tools: true)
         d.tools = (try? db.query("SELECT tool, count(*) FROM tool_calls \(wt) GROUP BY tool ORDER BY 2 DESC LIMIT 20", pt) {
             NamedCount(name: $0.string(0), count: $0.int(1))
         }) ?? []
 
-        d.bySource = (try? db.query("SELECT source, \(Self.totalsCols) FROM usage \(w) GROUP BY source ORDER BY sum(\(total)) DESC", p) { s in
-            SourceTotal(source: Source(rawValue: s.string(0)) ?? .claude, totals: readTotals(s, from: 1))
+        d.bySource = (try? db.query("""
+
+            SELECT source, coalesce(profile,''), \(Self.totalsCols) FROM usage \(w) GROUP BY source, profile ORDER BY sum(\(total)) DESC
+            """, p) { s in
+            SourceTotal(source: Source(rawValue: s.string(0)) ?? .claude, profile: s.string(1), totals: readTotals(s, from: 2))
         }) ?? []
 
         let histSince = max(f.since?.timeIntervalSince1970 ?? 0, now.addingTimeInterval(-14 * 86400).timeIntervalSince1970)
@@ -869,18 +937,19 @@ actor Store {
     /// Writes every usage row (no message content) as CSV.
     func exportCSV(to url: URL) throws -> Int {
         let iso = ISO8601DateFormatter()
-        var out = "timestamp,agent,session_id,session_title,project,provider,model,kind,input,output,cache_read,cache_write_5m,cache_write_1h,reasoning,cost_usd,cost_estimated,is_error\n"
+        var out = "timestamp,agent,session_id,session_title,project,provider,model,kind,input,output,cache_read,cache_write_5m,cache_write_1h,reasoning,cost_usd,cost_estimated,is_error,profile\n"
         func esc(_ v: String) -> String {
             v.contains(where: { ",\"\n".contains($0) }) ? "\"" + v.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : v
         }
         let rows = try db.query("""
             SELECT u.ts, u.source, u.session_id, coalesce(s.title,''), u.project, u.provider, u.model, u.kind, u.input, u.output,
-                   u.cache_read, u.cache_write_5m, u.cache_write_1h, u.reasoning, u.cost, u.cost_estimated, u.is_error
+                   u.cache_read, u.cache_write_5m, u.cache_write_1h, u.reasoning, u.cost, u.cost_estimated, u.is_error,
+                   coalesce(u.profile,'')
             FROM usage u LEFT JOIN sessions s ON s.id=u.session_id ORDER BY u.ts
             """) { s -> String in
             [iso.string(from: Date(timeIntervalSince1970: s.double(0))), s.string(1), s.string(2), esc(s.string(3)), esc(s.string(4)),
              s.string(5), s.string(6), s.string(7), String(s.int(8)), String(s.int(9)), String(s.int(10)), String(s.int(11)),
-             String(s.int(12)), String(s.int(13)), String(format: "%.6f", s.double(14)), String(s.int(15)), String(s.int(16))]
+             String(s.int(12)), String(s.int(13)), String(format: "%.6f", s.double(14)), String(s.int(15)), String(s.int(16)), esc(s.string(17))]
                 .joined(separator: ",")
         }
         out += rows.joined(separator: "\n") + "\n"

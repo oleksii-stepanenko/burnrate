@@ -22,6 +22,8 @@ enum TimeRange: String, CaseIterable, Identifiable {
 final class AppState: ObservableObject {
     @Published var range: TimeRange = .month { didSet { reload() } }
     @Published var sources: Set<Source> = Set(Source.allCases) { didSet { reload() } }
+    /// One Claude Code profile ("" = `~/.claude`), or nil for all; only applies with Claude Code shown alone.
+    @Published var profile: String? { didSet { reload() } }
     @Published var page: Page = {
         // `--page sessions` opens a specific page (handy for scripting/screenshots).
         let a = CommandLine.arguments
@@ -37,6 +39,8 @@ final class AppState: ObservableObject {
     /// The user's budgets and prices, and the quota cards they produce.
     @Published private(set) var budgetSettings = BudgetSettings()
     @Published private(set) var budgetCards: [ProviderStatus] = []
+    /// One card per extra Claude Code login (`~/.claude-<name>` with its own account).
+    @Published private(set) var profileCards: [ProviderStatus] = []
     @Published private(set) var knownProviders: [String] = []
     /// How each model's estimated cost is priced (OpenRouter, built-in, local, none).
     @Published private(set) var priceNotes: [String: PriceSource] = [:]
@@ -63,12 +67,12 @@ final class AppState: ObservableObject {
     }
 
     var filter: Filter {
-        Filter(since: range.since, sources: sources, hourly: range == .today)
+        Filter(since: range.since, sources: sources, hourly: range == .today, profile: sources == [.claude] ? profile : nil)
     }
 
     /// Providers in display order, skipping ones with nothing to show.
     var providerList: [ProviderStatus] {
-        ProviderKind.allCases.compactMap { providers[$0] }.filter { !$0.isEmpty || $0.kind == .claude } + budgetCards
+        ProviderKind.allCases.compactMap { providers[$0] }.filter { !$0.isEmpty || $0.kind == .claude } + profileCards + budgetCards
     }
 
     func saveBudgets(_ s: BudgetSettings) {
@@ -78,6 +82,12 @@ final class AppState: ObservableObject {
             await store.saveBudgetSettings(s)
             reload()
         }
+    }
+
+    /// Claude Code profiles that have usage, `~/.claude` ("") first.
+    var claudeProfileNames: [String] {
+        let names = allTime.bySource.filter { $0.source == .claude }.map(\.profile)
+        return names.sorted { ($0.isEmpty ? 0 : 1, $0) < ($1.isEmpty ? 0 : 1, $1) }
     }
 
     var claudeSession: LimitWindow? { providers[.claude]?.windows.first { $0.id == "five_hour" } }
@@ -133,12 +143,43 @@ final class AppState: ObservableObject {
         let added = await store.ingest()
         isScanning = false
         lastScan = Date()
+        await refreshProfileCards()
         if added > 0 || force || data.modelRank.isEmpty {
             reload()
         } else if !budgetSettings.budgets.isEmpty {
             // Keep budget cards current across period boundaries even when nothing new was logged.
             budgetCards = await store.budgetStatuses()
         }
+    }
+
+    private var profileReadingAt: [String: Date] = [:]
+
+    /// Limits of the other Anthropic logins, from the oh-my-claudecode HUD cache in each
+    /// profile. Their Keychain tokens are never read; gateway profiles are skipped (their HUD
+    /// cache is a copy of `~/.claude`'s, made by `claude-gw`).
+    private func refreshProfileCards() async {
+        guard let store, !Demo.isOn else { return }
+        var cards: [ProviderStatus] = []
+        for p in await store.claudeProfiles() where !p.isDefault && !p.isGateway {
+            guard let (at, raw) = ClaudeLimitsClient.omcHudCache(configDir: p.dir, maxAge: 35 * 86400) else { continue }
+            // Own ids and labels, so the quota history never mixes this login with `~/.claude`'s.
+            let windows = raw.map { w in
+                var c = LimitWindow(id: "claude@\(p.name)|\(w.id)", label: "\(w.label) · \(p.name)", percent: w.percent, resetsAt: w.resetsAt)
+                c.detail = w.detail
+                c.used = w.used
+                c.total = w.total
+                return c
+            }
+            var s = ProviderStatus(kind: .claude, windows: windows, fetchedAt: at, via: "oh-my-claudecode HUD cache in ~/.claude-\(p.name)")
+            s.name = ClaudeProfile.shortLabel(p.name)
+            if windows.contains(where: { $0.id == "enterprise_spend" }) { s.plan = "Enterprise" }
+            if profileReadingAt[p.name] != at {
+                profileReadingAt[p.name] = at
+                await store.recordLimits(provider: "claude@\(p.name)", windows)
+            }
+            cards.append(s)
+        }
+        profileCards = cards
     }
 
     func refreshAll() {
@@ -287,7 +328,7 @@ enum DumpMode {
                 print("ingested \(added) rows in \(String(format: "%.1f", Date().timeIntervalSince(t0)))s → \(dbPath)")
                 let d = await store.dashboard(Filter(since: nil, sources: Set(Source.allCases), hourly: false))
                 for s in d.bySource {
-                    print("\(s.source.label): req=\(s.totals.requests) in=\(s.totals.input) out=\(s.totals.output) cr=\(s.totals.cacheRead) cw=\(s.totals.cacheWrite) cost=$\(String(format: "%.2f", s.totals.cost)) sessions=\(s.totals.sessions) turns=\(s.totals.turns) zeroCache=\(s.totals.zeroCacheTurns) advisorIn=\(s.totals.advisorInput)")
+                    print("\(s.label): req=\(s.totals.requests) in=\(s.totals.input) out=\(s.totals.output) cr=\(s.totals.cacheRead) cw=\(s.totals.cacheWrite) cost=$\(String(format: "%.2f", s.totals.cost)) sessions=\(s.totals.sessions) turns=\(s.totals.turns) zeroCache=\(s.totals.zeroCacheTurns) advisorIn=\(s.totals.advisorInput)")
                 }
                 for m in d.models {
                     print("  \(m.model) <\(ModelFamily.of(m.model).title)> [\(m.sources)] req=\(m.totals.requests) in=\(m.totals.input) out=\(m.totals.output) cr=\(m.totals.cacheRead) cw=\(m.totals.cacheWrite) cost=$\(String(format: "%.2f", m.totals.cost))")
@@ -299,6 +340,11 @@ enum DumpMode {
                 for b in await store.budgetStatuses() {
                     print("Budget \(b.title): \(b.facts.map { "\($0.label)=\($0.value)" }.joined(separator: " "))")
                     for w in b.windows { print("  \(w.label): \(String(format: "%.1f", w.percent))% \(w.detail ?? "") resets \(w.resetsAt?.description ?? "-")") }
+                }
+                for p in await store.claudeProfiles() {
+                    let hud = (!p.isDefault && !p.isGateway) ? ClaudeLimitsClient.omcHudCache(configDir: p.dir, maxAge: 35 * 86400) : nil
+                    print("profile \(p.label): provider=\(p.provider) gateway=\(p.isGateway) aliases=\(p.aliases.count)"
+                          + (hud.map { " hud@\($0.0): " + $0.1.map { "\($0.label) \(String(format: "%.1f", $0.percent))% \($0.detail ?? "")" }.joined(separator: "; ") } ?? ""))
                 }
                 let limits = await ClaudeLimitsClient.fetch()
                 print("limits plan=\(limits.plan ?? "?") error=\(limits.error ?? "none")")

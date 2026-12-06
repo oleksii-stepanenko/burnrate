@@ -158,6 +158,8 @@ flowchart LR
 |---|---|---|
 | **Claude Code** | `~/.claude/projects/**/*.jsonl` | Tokens per API response, including sub-agents and advisor calls on their own model |
 | **Claude Code archive** | `~/.claude/stats-cache.json` | Per-day, per-model totals for days whose transcripts are already deleted |
+| **Claude Code profiles** | `~/.claude-<name>/projects/**/*.jsonl` | Same as Claude Code, for other config dirs (`CLAUDE_CONFIG_DIR=~/.claude-work`, `claude-gw <name>`). A dir with `settings.overlay.json` is a CORS Anywhere gateway profile: its rows get the gateway's provider (e.g. `github-copilot`) and the real upstream model, read from `cors-anywhere llm status <name> --json` |
+| **Other Claude logins** | `~/.claude-<name>/plugins/oh-my-claudecode/.usage-cache-anthropic.json` | Limits or Enterprise spend that the oh-my-claudecode HUD cached for that login; its Keychain token is never read |
 | **pi** | `~/.pi/agent/sessions/**/*.jsonl` | Tokens and the cost pi reports |
 | **omp** (oh-my-pi) | `~/.omp/agent/sessions/**/*.jsonl` | Tokens and the cost omp reports; sub-agents roll up to their parent session |
 | **Zed** | `~/Library/Application Support/Zed/threads/threads.db` | Tokens, requests and tools per agent thread; sub-agents roll up to their parent thread (see below) |

@@ -49,6 +49,8 @@ struct UsageRow: Sendable {
     /// Model requests this row stands for. One per row, except Zed rows, which add up
     /// the requests made since a thread was last read.
     var calls = 1
+    /// Claude Code profile (`~/.claude-<name>`); empty for `~/.claude` and other agents.
+    var profile = ""
 }
 
 struct ToolCallRow: Sendable {

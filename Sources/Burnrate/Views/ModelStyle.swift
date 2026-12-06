@@ -179,14 +179,38 @@ struct ModelStyle {
     }
 }
 
+/// Model styles as a plain environment value, not `AppState`: macOS `Table` cells sit in their
+/// own hosting views, which can lay out after they've lost the window's environment (on
+/// filter changes and page switches). There an `@EnvironmentObject` traps; this falls back.
+private struct ModelStylesKey: EnvironmentKey {
+    static let defaultValue: [String: ModelStyle] = [:]
+}
+
+extension EnvironmentValues {
+    var modelStyles: [String: ModelStyle] {
+        get { self[ModelStylesKey.self] }
+        set { self[ModelStylesKey.self] = newValue }
+    }
+}
+
+/// Hands the app's model styles to everything below, updating when they change.
+private struct ProvideModelStyles: ViewModifier {
+    @ObservedObject var app: AppState
+    func body(content: Content) -> some View { content.environment(\.modelStyles, app.modelStyles) }
+}
+
+extension View {
+    func modelStyles(from app: AppState) -> some View { modifier(ProvideModelStyles(app: app)) }
+}
+
 /// A small rounded badge with the family icon, filled with the model's color.
 struct ModelIcon: View {
-    @EnvironmentObject var app: AppState
+    @Environment(\.modelStyles) private var styles
     let model: String
     var size: CGFloat = 14
 
     var body: some View {
-        let s = app.style(for: model)
+        let s = styles[model] ?? ModelStyle.fallback(model)
         Group {
             if let logo = s.family.logo {
                 LogoShape(logo: logo).fill(s.ink).padding(size * 0.17)

@@ -50,12 +50,13 @@ struct BurnrateApp: App {
         Window("Burnrate", id: "dashboard") {
             ContentView()
                 .environmentObject(app)
+                .modelStyles(from: app)
                 .frame(minWidth: 980, minHeight: 680)
         }
         .defaultSize(width: 1240, height: 860)
 
         MenuBarExtra {
-            MenuBarPanel().environmentObject(app)
+            MenuBarPanel().environmentObject(app).modelStyles(from: app)
         } label: {
             MenuBarLabel().environmentObject(app)
         }
